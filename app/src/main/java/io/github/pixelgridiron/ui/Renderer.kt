@@ -1,0 +1,259 @@
+package io.github.pixelgridiron.ui
+
+import io.github.pixelgridiron.engine.Role
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import io.github.pixelgridiron.engine.Actor
+import io.github.pixelgridiron.engine.FIELD_WIDTH
+import io.github.pixelgridiron.engine.Kick
+import io.github.pixelgridiron.engine.Match
+import io.github.pixelgridiron.engine.Phase
+import io.github.pixelgridiron.engine.PlaySim
+import kotlin.math.hypot
+
+const val OUTLINE = 0xFF1D1922.toInt()
+const val CREAM = 0xFFF4F1E8.toInt()
+const val GOLD = 0xFFF3D27A.toInt()
+const val NAVY = 0xFF2C3E6B.toInt()
+const val GREY = 0xFF93A0B0.toInt()
+
+/** Draws into a low resolution canvas that is later scaled up with hard pixel edges. */
+class Renderer {
+    val paint = Paint().apply { isAntiAlias = false }
+    private val src = Rect()
+    private val dst = Rect()
+
+    var width = 360
+    val height = 200
+
+    fun fill(c: Canvas, x: Int, y: Int, w: Int, h: Int, color: Int) {
+        paint.color = color
+        c.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), paint)
+    }
+
+    fun panel(c: Canvas, x: Int, y: Int, w: Int, h: Int, color: Int = NAVY) {
+        fill(c, x, y, w, h, OUTLINE)
+        fill(c, x + 1, y + 1, w - 2, h - 2, color)
+        fill(c, x + 1, y + 1, w - 2, 1, 0x40FFFFFF)
+    }
+
+    private fun sx(x: Float, camera: Float) = Math.round((x - camera) * SCALE_X)
+    fun screenY(y: Float) = FIELD_TOP + Math.round(y * SCALE_Y)
+
+    fun field(c: Canvas, camera: Float, los: Float?, firstDown: Float?) {
+        fill(c, 0, 0, width, height, 0xFF2F5233.toInt())
+        // Mowing stripes every five yards, end zones in team colors.
+        var yard = -10
+        while (yard < 110) {
+            val x = sx(yard.toFloat(), camera)
+            val color = when {
+                yard < 0 -> HOME.jerseyShade
+                yard >= 100 -> AWAY.jerseyShade
+                (yard / 5).mod(2) == 0 -> 0xFF4F8A4B.toInt()
+                else -> 0xFF477F46.toInt()
+            }
+            fill(c, x, FIELD_TOP, (5 * SCALE_X).toInt(), height - FIELD_TOP, color)
+            yard += 5
+        }
+        for (line in 0..100 step 5) {
+            val x = sx(line.toFloat(), camera)
+            fill(c, x, FIELD_TOP, if (line == 0 || line == 100) 3 else 1, height - FIELD_TOP, 0xB0F4F1E8.toInt())
+            if (line % 10 == 0 && line in 10..90) {
+                val label = (if (line <= 50) line else 100 - line).toString()
+                PixelFont.draw(c, paint, label, x - PixelFont.width(label, 2) / 2, FIELD_TOP + 14, 0xC0F4F1E8.toInt(), 2)
+                PixelFont.draw(c, paint, label, x - PixelFont.width(label, 2) / 2, height - 24, 0xC0F4F1E8.toInt(), 2)
+            }
+        }
+        for (mark in 1 until 100) {
+            val x = sx(mark.toFloat(), camera)
+            fill(c, x, screenY(FIELD_WIDTH * 0.36f), 1, 2, 0x90F4F1E8.toInt())
+            fill(c, x, screenY(FIELD_WIDTH * 0.64f), 1, 2, 0x90F4F1E8.toInt())
+        }
+        // Midfield diamond.
+        val mx = sx(50f, camera)
+        val my = screenY(FIELD_WIDTH / 2)
+        for (i in -18..18) {
+            val half = (18 - kotlin.math.abs(i)) * 2
+            fill(c, mx - half, my + i, half * 2, 1, 0x602C3E6B)
+        }
+        PixelFont.centered(c, paint, "PG", mx, my - 5, GOLD, 2)
+        endZoneName(c, HOME.name, sx(-5f, camera))
+        endZoneName(c, AWAY.name, sx(105f, camera))
+        if (los != null) fill(c, sx(los, camera), FIELD_TOP, 1, height - FIELD_TOP, 0xFF4F74B8.toInt())
+        if (firstDown != null && firstDown < 100f)
+            fill(c, sx(firstDown, camera), FIELD_TOP, 1, height - FIELD_TOP, GOLD)
+        crowd(c, camera)
+    }
+
+    private fun endZoneName(c: Canvas, name: String, x: Int) {
+        name.forEachIndexed { i, ch ->
+            PixelFont.centered(c, paint, ch.toString(), x, FIELD_TOP + 24 + i * 18, CREAM, 3)
+        }
+    }
+
+    private fun crowd(c: Canvas, camera: Float) {
+        fill(c, 0, 14, width, FIELD_TOP - 14, 0xFF3B3447.toInt())
+        val shirts = intArrayOf(HOME.jersey, AWAY.jersey, CREAM, GOLD, GREY, HOME.jerseyShade)
+        val offset = Math.round(camera * SCALE_X * 0.5f)
+        for (row in 0..2) {
+            var i = offset.floorDiv(7) - 1
+            while (i * 7 - offset < width) {
+                val x = i * 7 - offset + row * 3
+                val y = 17 + row * 7
+                val h = (i * 73 + row * 31).mod(97)
+                fill(c, x + 1, y, 3, 3, if (h % 3 == 0) 0xFF8C5A4A.toInt() else 0xFFECC0A0.toInt())
+                fill(c, x, y + 3, 5, 3, shirts[h % shirts.size])
+                i++
+            }
+        }
+        fill(c, 0, FIELD_TOP - 3, width, 2, CREAM)
+        fill(c, 0, FIELD_TOP - 1, width, 1, OUTLINE)
+    }
+
+    private fun sprite(c: Canvas, team: Team, a: Actor, sim: PlaySim, aiming: Boolean,
+                       camera: Float, time: Float) {
+        val moving = hypot(a.vx, a.vy) > 0.8f
+        val preSnap = sim.phase == Phase.PRE_SNAP
+        val hasBall = !sim.ball.inAir && a === (sim.carrier ?: sim.qb)
+        val pose = when {
+            a.down -> if (hasBall) Pose.DOWN_BALL else if (a.offense) Pose.DOWN else Pose.DIVE
+            a.throwPose > 0f -> Pose.THROW
+            aiming && a === sim.qb -> Pose.AIM
+            preSnap && (a.role == Role.OL || a.role == Role.DL) -> Pose.CROUCH
+            moving -> if (hasBall) Pose.RUN_BALL else Pose.RUN
+            else -> if (hasBall) Pose.STAND_BALL else Pose.STAND
+        }
+        val mirrored = if (moving && !preSnap) a.vx < -0.3f else !a.offense
+        val x = sx(a.x, camera)
+        val y = screenY(a.y)
+        fill(c, x - 4, y - 1, 9, 2, 0x50000000)
+        c.drawBitmap(Sprites.get(team, pose, mirrored, (time * 12).toInt()),
+            (x - Sprites.ANCHOR_X).toFloat(), (y - Sprites.ANCHOR_Y).toFloat(), paint)
+    }
+
+    private fun ring(c: Canvas, x: Int, y: Int, color: Int) {
+        fill(c, x - 5, y - 4, 11, 1, color)
+        fill(c, x - 5, y + 3, 11, 1, color)
+        fill(c, x - 8, y - 2, 3, 1, color); fill(c, x - 8, y - 1, 1, 3, color); fill(c, x - 8, y + 1, 3, 1, color)
+        fill(c, x + 6, y - 2, 3, 1, color); fill(c, x + 8, y - 1, 1, 3, color); fill(c, x + 6, y + 1, 3, 1, color)
+    }
+
+    /** aim is the target point in field coordinates while the player is dragging. */
+    fun play(c: Canvas, sim: PlaySim, offense: Team, defense: Team, camera: Float,
+             aim: Pair<Float, Float>?, time: Float) {
+        val eligible = sim.phase == Phase.PRE_SNAP || sim.phase == Phase.DROPBACK || sim.phase == Phase.PASS
+        if (eligible) for (r in sim.receivers) ring(c, sx(r.x, camera), screenY(r.y), CREAM)
+        sim.carrier?.let { ring(c, sx(it.x, camera), screenY(it.y), GOLD) }
+
+        if (sim.phase == Phase.PRE_SNAP) for (r in sim.receivers) {
+            var fx = r.x
+            var fy = r.y
+            for ((tx, ty) in r.route) {
+                val steps = (hypot(tx - fx, ty - fy) / 1.5f).toInt()
+                for (i in 1..steps) {
+                    val px = fx + (tx - fx) * i / steps
+                    val py = fy + (ty - fy) * i / steps
+                    fill(c, sx(px, camera), screenY(py), 2, 1, GOLD)
+                }
+                fx = tx; fy = ty
+            }
+        }
+
+        for (a in sim.actors.sortedBy { it.y }) sprite(c, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
+
+        if (aim != null) {
+            val (tx, ty) = aim
+            val dist = hypot(tx - sim.qb.x, ty - sim.qb.y)
+            val peak = sim.flightPeak(dist)
+            // Only the first part of the arc gets brighter dots, so reading the landing spot takes skill.
+            for (i in 1..14) {
+                val p = i / 16f
+                val x = sx(sim.qb.x + (tx - sim.qb.x) * p, camera)
+                val h = peak * 4f * p * (1f - p)
+                val y = screenY(sim.qb.y + (ty - sim.qb.y) * p) - Math.round(h * SCALE_Y) - 8
+                fill(c, x - 1, y - 1, 3, 3, OUTLINE)
+                fill(c, x, y, 1, 1, if (i < 9) CREAM else GREY)
+            }
+        }
+
+        if (sim.ball.inAir) {
+            val x = sx(sim.ball.x, camera)
+            val y = screenY(sim.ball.y)
+            fill(c, x - 2, y - 1, 5, 2, 0x60000000)
+            c.drawBitmap(Sprites.ball, (x - 4).toFloat(), (y - Math.round(sim.ball.height * SCALE_Y) - 8).toFloat(), paint)
+        }
+    }
+
+    private fun clockText(m: Match): String {
+        if (m.isOvertime) return "OT"
+        val s = kotlin.math.ceil(m.clock).toInt()
+        return "Q${m.quarter} ${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+    }
+
+    fun scoreboard(c: Canvas, m: Match, playerScore: Int = m.playerScore, cpuScore: Int = m.cpuScore,
+                   time: String = clockText(m), right: String = "") {
+        fill(c, 0, 0, width, 14, OUTLINE)
+        fill(c, 2, 2, 4, 10, HOME.jersey)
+        PixelFont.draw(c, paint, "${HOME.short} $playerScore", 9, 2, CREAM, 2)
+        fill(c, 62, 2, 4, 10, AWAY.jersey)
+        PixelFont.draw(c, paint, "${AWAY.short} $cpuScore", 69, 2, CREAM, 2)
+        PixelFont.centered(c, paint, time, width / 2, 2, GOLD, 2)
+        PixelFont.draw(c, paint, right, width - 22 - PixelFont.width(right, 2), 2, CREAM, 2)
+    }
+
+    fun kick(c: Canvas, kick: Kick, title: String) {
+        fill(c, 0, 0, width, height, 0xFF9CC3EA.toInt())
+        fill(c, 0, 90, width, height - 90, 0xFF4F8A4B.toInt())
+        for (i in 0..5) fill(c, 0, 96 + i * i * 4 + i * 3, width, 1, 0x70F4F1E8)
+        val cx = width / 2
+        // Goalposts.
+        fill(c, cx - 2, 70, 4, 34, GOLD)
+        fill(c, cx - 36, 68, 73, 3, GOLD)
+        fill(c, cx - 36, 24, 3, 46, GOLD)
+        fill(c, cx + 34, 24, 3, 46, GOLD)
+
+        val flying = kick.stage == Kick.Stage.FLIGHT || kick.stage == Kick.Stage.DONE
+        if (flying) {
+            val p = kick.flight
+            val reach = (kick.power / kick.needed).coerceAtMost(1.15f)
+            val endX = cx + kick.aim / kick.window * 34f
+            val endY = 170f - 124f * reach
+            val x = cx + (endX - cx) * p
+            val y = 170f + (endY - 170f) * p - 40f * p * (1 - p)
+            c.drawBitmap(Sprites.ball, x - 4, y - 3, paint)
+        } else {
+            c.drawBitmap(Sprites.ball, (cx - 4).toFloat(), 166f, paint)
+        }
+        val step = if (flying) (kick.flight * 8).toInt().coerceAtMost(2) else 0
+        c.drawBitmap(Sprites.get(HOME, Pose.KICK, false, step), cx - 34f, 146f, paint)
+
+        // Aim arrow and power meter.
+        val ax = cx + Math.round(kick.aim * 60)
+        fill(c, cx - 62, 182, 125, 5, OUTLINE)
+        val w = Math.round(kick.window * 60)
+        fill(c, cx - w, 183, w * 2 + 1, 3, 0xFF93C46A.toInt())
+        fill(c, ax - 1, 178, 3, 12, CREAM)
+        val mx = width - 24
+        fill(c, mx, 70, 10, 102, OUTLINE)
+        val level = Math.round(kick.power * 100)
+        fill(c, mx + 1, 171 - level, 8, level, if (kick.power >= kick.needed) 0xFF93C46A.toInt() else 0xFFC4483F.toInt())
+        fill(c, mx - 3, 171 - Math.round(kick.needed * 100), 16, 1, CREAM)
+
+        PixelFont.centered(c, paint, title, cx, 6, CREAM, 2)
+        val hint = when (kick.stage) {
+            Kick.Stage.AIM -> "TAP TO SET AIM"
+            Kick.Stage.POWER -> "TAP TO SET POWER"
+            else -> ""
+        }
+        PixelFont.centered(c, paint, hint, cx, 192, CREAM, 1)
+        if (kick.stage == Kick.Stage.DONE)
+            PixelFont.centered(c, paint, if (kick.good) "IT'S GOOD!" else "NO GOOD", cx, 110, GOLD, 4)
+    }
+
+    companion object {
+        const val SCALE_X = 8f
+        const val SCALE_Y = 2.85f
+        const val FIELD_TOP = 45
+    }
+}
