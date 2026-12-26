@@ -1,8 +1,7 @@
-# Pixel Gridiron
+# Somebody Jump Offsides, Damn!
 
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
-It is an independent project inspired by classic retro football games. All code and art here are original,
-and it is not affiliated with any other game or league. "Pixel Gridiron" is a working title.
+It is an independent project inspired by classic retro football games.
 
 ## Version 0.1: one full game, you vs the CPU
 You play your team's offense. The CPU's possessions are simulated play by play.
