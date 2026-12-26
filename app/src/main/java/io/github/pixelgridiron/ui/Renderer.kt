@@ -80,7 +80,7 @@ class Renderer {
             val half = (18 - kotlin.math.abs(i)) * 2
             fill(c, mx - half, my + i, half * 2, 1, 0x602C3E6B)
         }
-        PixelFont.centered(c, paint, "PG", mx, my - 5, GOLD, 2)
+        PixelFont.centered(c, paint, "SJOD", mx, my - 5, GOLD, 2)
         endZoneName(c, HOME.name, sx(-5f, camera))
         endZoneName(c, AWAY.name, sx(105f, camera))
         if (los != null) fill(c, sx(los, camera), FIELD_TOP, 1, height - FIELD_TOP, 0xFF4F74B8.toInt())

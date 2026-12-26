@@ -20,6 +20,8 @@ class PlaySim(
     private val firstDownAt: Float,
     internal val skill: Float,
     internal val rng: Random = Random.Default,
+    /** Same seed, same players: keeps ratings steady for a whole game. */
+    private val rosterSeed: Long = rng.nextLong(),
 ) {
     val actors = mutableListOf<Actor>()
     var phase = Phase.PRE_SNAP
@@ -62,9 +64,18 @@ class PlaySim(
     private var lane: Float? = null
 
     private var handOffIn = 0f
-    private var handOffPending = false
+    internal var handOffPending = false
+        private set
     var isRunPlay = false
         private set
+    /** Where the back lines up. */
+    var formation = ""
+        private set
+    /** Flat, fast throws instead of lobs. */
+    var bullet = false
+    /** Call before the snap: the quarterback fakes a handoff on a pass. */
+    var playAction = false
+    internal val faking get() = playAction && !isRunPlay && elapsed < 0.7f
 
     init { lineUp() }
 
@@ -73,11 +84,24 @@ class PlaySim(
     private fun add(role: Role, offense: Boolean, x: Float, y: Float, speed: Float): Actor {
         val pace = speed * (0.96f + rng.nextFloat() * 0.08f) * if (offense) 1f else 0.9f + skill * 0.1f
         val a = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
-        a.power = 0.8f + rng.nextFloat() * 0.4f
-        a.reaction = 0.15f + rng.nextFloat() * 0.25f
-        a.aggression = 0.6f + rng.nextFloat() * 0.8f
-        actors.add(a)
-        return a
+        val roster = Random(rosterSeed + actors.size * 7919L)
+        repeat(4) { roster.nextFloat() }
+        fun rate() = (roster.nextFloat() + roster.nextFloat()) / 2f
+        val quick = rate()
+        val aware = rate()
+        val tough = rate()
+        val tempo = 0.93f + rate() * 0.14f
+        val b = Actor(role, offense, a.x, a.y, a.speed * tempo)
+        b.hands = rate()
+        b.release = rate()
+        b.agility = quick
+        b.awareness = aware
+        b.accel = 20f + quick * 8f
+        b.power = 0.75f + tough * 0.5f
+        b.reaction = 0.42f - aware * 0.24f + rng.nextFloat() * 0.04f
+        b.aggression = 0.6f + rng.nextFloat() * 0.8f
+        actors.add(b)
+        return b
     }
 
     private fun lineUp() {
@@ -116,7 +140,7 @@ class PlaySim(
 
         if (zoneCoverage) {
             fun zone(d: Actor, depth: Float, y: Float, deep: Boolean) {
-                d.zone = (los + depth).coerceAtMost(107f) to y
+                d.zone = (los + depth + rng.nextFloat() * 3f - 1.5f).coerceAtMost(107f) to y + rng.nextFloat() * 3f - 1.5f
                 d.deepZone = deep
             }
             zone(cb1, 16f, 8f, true)
@@ -127,6 +151,8 @@ class PlaySim(
             zone(lb1, 7f, mid + 6f, false)
             zone(ss, 6f, FIELD_WIDTH - 11f, false)
         } else {
+            // Some corners walk up and press.
+            for (cb in listOf(cb1, cb2, nickel)) if (rng.nextFloat() < 0.35f) cb.x = los + 1.6f
             cb1.mark = wr1
             cb2.mark = wr2
             nickel.mark = slot
@@ -151,6 +177,7 @@ class PlaySim(
     /** Picks fresh routes for every receiver. Also used by the audible button. */
     fun newRoutes() {
         if (phase != Phase.PRE_SNAP) return
+        newFormation()
         for (r in receivers) {
             val inward = if (r.y < mid) 1f else -1f
             val x = r.x
@@ -170,10 +197,24 @@ class PlaySim(
                 listOf(x + 12f to y, x + 25f to y - inward * 5f) to false,          // corner
             )
             val (points, sits) = routes[rng.nextInt(routes.size)]
-            r.route = points.map { (px, py) -> px.coerceAtMost(108f) to py.coerceIn(2f, FIELD_WIDTH - 2f) }
+            r.route = points.map { (px, py) ->
+                (px + rng.nextFloat() * 1.6f - 0.8f).coerceAtMost(108f) to
+                    (py + rng.nextFloat() * 1.6f - 0.8f).coerceIn(2f, FIELD_WIDTH - 2f)
+            }
             r.routeIndex = 0
             r.checkdown = sits
         }
+    }
+
+    private fun newFormation() {
+        val sets = listOf(
+            Triple("SHOTGUN RIGHT", -5f, 2.6f), Triple("SHOTGUN LEFT", -5f, -2.6f),
+            Triple("SINGLEBACK", -7.6f, 0f), Triple("PISTOL", -7f, 0.8f),
+        )
+        val (name, dx, dy) = sets[rng.nextInt(sets.size)]
+        formation = name
+        runningBack.x = los + dx
+        runningBack.y = mid + dy
     }
 
     fun snap() {
@@ -186,8 +227,8 @@ class PlaySim(
         snap()
         isRunPlay = true
         handOffPending = true
-        handOffIn = 0.4f
-        runReadAt = 0.55f
+        handOffIn = 0.12f
+        runReadAt = 0.3f
     }
 
     /** Aim target for an offset from the passer in yards, limited to the longest possible throw. */
@@ -195,31 +236,33 @@ class PlaySim(
         var tx = dx
         var ty = dy
         val d = hypot(tx, ty)
-        if (d > MAX_THROW) { tx *= MAX_THROW / d; ty *= MAX_THROW / d }
+        val max = if (bullet) MAX_BULLET else MAX_THROW
+        if (d > max) { tx *= max / d; ty *= max / d }
         return (qb.x + tx) to (qb.y + ty)
     }
 
     /** A throw aimed behind the passer means "scramble". */
     fun isBackward(tx: Float) = tx < qb.x - 3f
 
-    fun flightPeak(dist: Float) = 1.5f + dist * 0.14f
+    fun flightPeak(dist: Float) = if (bullet) 0.3f + dist * 0.025f else 1.8f + dist * 0.15f
 
     /** True once the passer may no longer throw. */
     fun pastLine() = qb.x > los + 0.2f
 
     fun throwBall(tx: Float, ty: Float) {
-        if (phase != Phase.DROPBACK || isRunPlay || !qb.upright || pastLine()) return
+        if (phase != Phase.DROPBACK || isRunPlay || faking || !qb.upright || pastLine()) return
         val dist = hypot(tx - qb.x, ty - qb.y)
         if (dist < 3f) return
         // Longer throws are a little less accurate.
-        val wobble = dist * 0.025f
-        actors.forEach { it.ballCool = 0f }
+        val wobble = dist * if (bullet) 0.02f else 0.028f
+        // Anyone running downfield has to find the ball first.
+        actors.forEach { it.ballCool = 0f; it.blind = !it.offense && it.vx > 2.5f }
         ball.x = qb.x
         ball.y = qb.y
         ball.launch(
             tx + (rng.nextFloat() - 0.5f) * wobble * 2,
             ty + (rng.nextFloat() - 0.5f) * wobble * 2,
-            0.35f + dist / 27f,
+            if (bullet) 0.18f + dist / 42f else 0.4f + dist / 26f,
             flightPeak(dist),
         )
         qb.throwPose = 0.4f
@@ -231,7 +274,7 @@ class PlaySim(
         if (phase != Phase.DROPBACK || isRunPlay || qb.distanceTo(runningBack) > 9f || elapsed > 1.6f) return
         isRunPlay = true
         handOffPending = true
-        handOffIn = 0.15f
+        handOffIn = 0.08f
         runReadAt = elapsed
     }
 
@@ -318,9 +361,9 @@ class PlaySim(
     private fun updateHandOff(dt: Float) {
         if (!handOffPending || phase != Phase.DROPBACK) return
         handOffIn -= dt
-        runningBack.runTo(qb.x + 0.6f, qb.y + 0.6f, 1f, ease = false)
+        runningBack.runTo(qb.x + 0.6f, qb.y, 1f, ease = false)
         qb.face = if (runningBack.x < qb.x) -1 else 1
-        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.35f) {
+        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.25f) {
             handOffPending = false
             if (!runningBack.upright) return
             lane = bestLane(runningBack)
@@ -393,7 +436,7 @@ class PlaySim(
                 phase != Phase.CARRY -> 0.06f
                 c.offense -> (if (diving) 0.24f else 0.15f) / skill
                 else -> 0.15f
-            } + (if (d.foe != null) 0.35f else 0f) + if (c === runningBack) 0.08f else 0f
+            } + (if (d.foe != null) 0.35f else 0f) + if (c === runningBack) 0.1f else 0f
             if (rng.nextFloat() < breakChance) {
                 d.knockDown(0.9f)
                 c.vx *= 0.7f
@@ -466,6 +509,7 @@ class PlaySim(
 
     companion object {
         const val MAX_THROW = 55f
+        const val MAX_BULLET = 34f
     }
 
     private fun aftermath(dt: Float) {

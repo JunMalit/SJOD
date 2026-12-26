@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.3: one full game, you vs the CPU
+## Version 0.5: one full game, you vs the CPU
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers and overtime.
@@ -14,7 +14,9 @@ turnovers and overtime.
 | Run play | Tap the running back before the snap |
 | Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
 | Scramble | Release a throw aimed backwards |
-| New routes | AUDIBLE button |
+| New routes and formation | AUDIBLE button |
+| Lob / bullet pass | Tap the left side of the field |
+| Play action | PA button before the snap |
 | Skip the celebration | Tap after the whistle |
 | Juke | Swipe up or down while running |
 | Dive / stiff arm | Swipe forward / back while running |

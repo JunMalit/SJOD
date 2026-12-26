@@ -43,6 +43,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var difficulty = Difficulty.NORMAL
     private var match = Match()
     private var sim: PlaySim? = null
+    private var bullet = false
+    private var rosterSeed = 0L
     private var kick: Kick? = null
     private var drive: List<DriveEvent> = emptyList()
     private var driveShown = 0
@@ -127,6 +129,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun newGame() {
         match = Match(quarterMinutes * 60, difficulty)
+        rosterSeed = match.rng.nextLong()
         nextSnap()
     }
 
@@ -149,7 +152,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     }
 
     private fun nextSnap() {
-        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng)
+        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng, rosterSeed)
+        play.bullet = bullet
         sim = play
         camera = cameraFor(play)
         timer = 0f
@@ -239,7 +243,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.MENU -> {
                 renderer.field(c, 50f - renderer.width / Renderer.SCALE_X / 2, null, null)
                 dim(c)
-                title(c, "PIXEL GRIDIRON", 24, 4)
+                title(c, "SOMEBODY JUMP", 14, 3)
+                title(c, "OFFSIDES, DAMN!", 34, 3)
                 title(c, "${HOME.name} VS ${AWAY.name}", 54, 1, CREAM)
                 button(c, mid, 74, 130, "PLAY GAME", 24) { newGame() }
                 button(c, mid, 104, 130, "QUARTER: $quarterMinutes MIN") { quarterMinutes = quarterMinutes % 3 + 1 }
@@ -258,7 +263,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                     "RUNNING: SWIPE UP OR DOWN TO JUKE.",
                     "SWIPE FORWARD TO DIVE, BACK TO STIFF ARM.",
                     "KICKS: TAP FOR AIM, TAP FOR POWER.",
-                    "THE CPU'S DRIVES ARE SIMULATED.").forEachIndexed { i, line ->
+                    "TAP LEFT SIDE: LOB OR BULLET. PA FAKES A RUN.").forEachIndexed { i, line ->
                     title(c, line, 34 + i * 16, 1, CREAM)
                 }
                 button(c, mid, 172, 80, "BACK") { screen = Screen.MENU }
@@ -323,6 +328,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
             title(c, "TAP RB TO RUN - DRAG QB TO PASS", 35, 1, GOLD)
             button(c, 38, 176, 66, "AUDIBLE") { play.newRoutes() }
+            button(c, 108, 176, 66, if (play.playAction) "PA: ON" else "PA: OFF") { play.playAction = !play.playAction }
+            title(c, play.formation, 165, 1, CREAM)
             if (match.down == 4 && !conversion) {
                 button(c, renderer.width - 38, 176, 66, "PUNT") { match.punt(); advance() }
             }
@@ -330,6 +337,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, renderer.width - 110, 176, 66, "FIELD GOAL") { startKick() }
             }
         }
+        if (play.phase == Phase.PRE_SNAP || play.phase == Phase.DROPBACK)
+            PixelFont.centered(c, renderer.paint, if (bullet) "BULLET" else "LOB", 38, 164, if (bullet) GOLD else CREAM, 1)
         if (play.phase == Phase.OVER) title(c, play.message, 60, 3)
         else if (play.flashTime > 0f) title(c, play.flash, 34, 1, CREAM)
     }
@@ -378,6 +387,13 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         if (play.phase != Phase.PRE_SNAP) return
         val qb = distanceTo(play.qb, downX, downY)
         grabbedQb = qb < 30f && qb <= distanceTo(play.runningBack, downX, downY)
+    }
+
+    /** A tap on open grass on the left of the screen switches between lob and bullet. */
+    private fun toggleThrow(play: PlaySim) {
+        if (downX > renderer.width * 0.4f || downY < 45f) return
+        bullet = !bullet
+        play.bullet = bullet
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -448,9 +464,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Phase.PRE_SNAP -> if (tap && distanceTo(play.runningBack, downX, downY) < 22 && !grabbedQb) {
                 match.snap()
                 play.runPlay()
-            }
+            } else if (tap) toggleThrow(play)
             Phase.DROPBACK -> when {
-                tap -> if (distanceTo(play.runningBack, downX, downY) < 22) play.handOff()
+                tap -> if (distanceTo(play.runningBack, downX, downY) < 22) play.handOff() else toggleThrow(play)
                 aiming -> {
                     val (tx, ty) = aimPoint(play)
                     if (play.isBackward(tx)) play.scramble() else play.throwBall(tx, ty)

@@ -44,31 +44,33 @@ private fun PlaySim.touches() {
 }
 
 private fun PlaySim.receive(a: Actor) {
-    // Linemen and receivers who haven't turned around just get hit by it.
-    val looking = ball.tipped || elapsed > 0.7f + a.reaction && ball.age > a.reaction * 0.8f
-    if (a !in receivers || !looking) {
-        ball.deflect(rng)
-        call("OFF HIS BODY")
-        return
-    }
+    // Linemen and receivers who haven't turned around let it sail by.
+    val looking = ball.tipped || ball.age > a.reaction * 0.5f
+    if (a !in receivers || !looking) return
     val covered = actors.any { !it.offense && it.upright && it.distanceTo(a) < 1.5f }
-    var chance = if (covered) 0.66f / skill else 0.93f
+    var chance = (if (covered) 0.66f / skill else 0.93f) + (a.hands - 0.5f) * 0.14f
+    if (bullet) chance -= 0.05f
     if (a.act == Act.DIVE) chance -= 0.2f
     if (ball.tipped) chance -= 0.55f
     if (rng.nextFloat() < chance) catchBall(a)
-    else {
+    else if (rng.nextFloat() < 0.12f) {
         ball.deflect(rng)
         call("OFF HIS HANDS")
+    } else {
+        // Most drops just fall dead.
+        ball.deflect(rng, swat = true)
+        ball.live = false
+        finish(PlayEnd.INCOMPLETE, los, "DROPPED")
     }
 }
 
 private fun PlaySim.defend(d: Actor) {
     // A lineman at the line can only swat, and doesn't often get a hand up.
     if (d.role == Role.DL && !ball.tipped) {
-        if (rng.nextFloat() < 0.18f * skill) { ball.deflect(rng); call("BATTED!") }
+        if (rng.nextFloat() < (if (bullet) 0.07f else 0.03f) * skill) { ball.deflect(rng); call("BATTED!") }
         return
     }
-    if (!ball.tipped && ball.age < d.reaction) return
+    if (!ball.tipped && (ball.age < d.reaction || !sees(d))) return
     val covering = receivers.any { it.upright && it.distanceTo(d) < 2f }
     val pick = skill * when {
         ball.tipped -> 0.16f
@@ -78,7 +80,7 @@ private fun PlaySim.defend(d: Actor) {
     val roll = rng.nextFloat()
     when {
         roll < pick -> intercept(d)
-        roll < pick + 0.4f * skill -> { ball.deflect(rng, swat = rng.nextFloat() < 0.6f); call("TIPPED!") }
+        roll < pick + 0.14f * skill -> { ball.deflect(rng, swat = rng.nextFloat() < 0.6f); call("TIPPED!") }
     }
 }
 

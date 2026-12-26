@@ -38,6 +38,14 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
     var reaction = 0.25f
     var aggression = 1f
 
+    // ratings, 0..1
+    var hands = 0.5f
+    var awareness = 0.5f
+    var agility = 0.5f
+    /** Release for receivers, press for defensive backs. */
+    var release = 0.5f
+    var accel = 24f
+
     // assignments
     var route: List<Pair<Float, Float>> = emptyList()
     var routeIndex = 0
@@ -47,9 +55,25 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
     var zone: Pair<Float, Float>? = null
     var deepZone = false
     var blitz = false
-    /** Smoothed view of the marked man's velocity: defenders react late to cuts. */
-    var seenVx = 0f
-    var seenVy = 0f
+    /** Route runners and coverage men can't stop or cut on a dime. */
+    val heavyFeet get() = role == Role.WR || role == Role.TE || role == Role.CB || role == Role.S || role == Role.LB
+    /** Had his back to the passer at the throw. */
+    var blind = false
+    /** The one jam / release battle of this play has happened. */
+    var fought = false
+    /** Running down or blocking for a ball carrier: square up freely. */
+    var chasing = false
+    /** Recent positions and velocities, one entry per step, so others can see him late. */
+    private val trail = FloatArray(TRAIL * 4)
+    private var steps = 0
+
+    /** x, y, vx, vy as they were [seconds] ago (assumes 60 steps a second). */
+    fun past(seconds: Float): FloatArray {
+        if (steps == 0) return floatArrayOf(x, y, vx, vy)
+        val back = (seconds * 60f).toInt().coerceIn(0, min(steps, TRAIL) - 1)
+        val i = (steps - 1 - back) % TRAIL * 4
+        return floatArrayOf(trail[i], trail[i + 1], trail[i + 2], trail[i + 3])
+    }
     /** Point an open receiver is working toward after his route. */
     var openSpot: Pair<Float, Float>? = null
     var thinkIn = 0f
@@ -104,7 +128,7 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
         foe = null
     }
 
-    fun step(dt: Float, accel: Float = 24f) {
+    fun step(dt: Float, accel: Float = this.accel) {
         if (stun > 0f) stun -= dt
         if (throwPose > 0f) throwPose -= dt
         if (noBlock > 0f) noBlock -= dt
@@ -113,10 +137,24 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
             val slow = if (stun > 0f) 0.35f else 1f
             val dx = wantX * slow - vx
             val dy = wantY * slow - vy
-            val d = hypot(dx, dy)
-            val k = if (d > accel * dt) accel * dt / d else 1f
-            vx += dx * k
-            vy += dy * k
+            val v = hypot(vx, vy)
+            if (heavyFeet && !chasing && v > 3f) {
+                // Split the change into speed (along) and direction (across), each with its own limit.
+                val ux = vx / v
+                val uy = vy / v
+                val grip = 15f + agility * 10f
+                val along = (dx * ux + dy * uy).coerceIn(-grip * dt, accel * dt)
+                // The faster he runs, the wider the turn.
+                val turn = grip * dt * (1f - (v - 5f).coerceIn(0f, 4f) * 0.07f)
+                val across = (dy * ux - dx * uy).coerceIn(-turn, turn)
+                vx += ux * along - uy * across
+                vy += uy * along + ux * across
+            } else {
+                val d = hypot(dx, dy)
+                val k = if (d > accel * dt) accel * dt / d else 1f
+                vx += dx * k
+                vy += dy * k
+            }
         } else {
             // Diving and fallen players slide on their momentum.
             val drag = if (act == Act.DIVE) 1.2f else 6f
@@ -132,6 +170,13 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
         x = (x + vx * dt).coerceIn(-9f, 109f)
         y = (y + vy * dt).coerceIn(-2f, FIELD_WIDTH + 2f)
         stride += hypot(vx, vy) * dt
+        val i = steps % TRAIL * 4
+        trail[i] = x; trail[i + 1] = y; trail[i + 2] = vx; trail[i + 3] = vy
+        steps++
         if (act == Act.UP && abs(vx) > 1.2f) face = if (vx > 0) 1 else -1
+    }
+
+    private companion object {
+        const val TRAIL = 32
     }
 }

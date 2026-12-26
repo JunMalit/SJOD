@@ -12,6 +12,7 @@ internal fun PlaySim.think(dt: Float) {
     for (a in actors) {
         if (a === c || !a.upright) continue
         a.thinkIn -= dt
+        a.chasing = c != null
         when {
             // Linemen already locked up are moved by the block itself.
             a.foe != null -> {}
@@ -28,7 +29,7 @@ internal fun PlaySim.think(dt: Float) {
 private fun PlaySim.goForBall(a: Actor, dt: Float): Boolean {
     if (!ball.live) return false
     val eligible = if (a.offense) a in receivers else a.role != Role.DL
-    if (!eligible) return false
+    if (!eligible || !sees(a)) return false
     val (lx, ly, t) = ball.landing()
     val dist = a.distanceTo(lx, ly)
     val range = if (ball.tipped) 8f else if (a.offense) 11f else 14f
@@ -42,11 +43,19 @@ private fun PlaySim.goForBall(a: Actor, dt: Float): Boolean {
     return true
 }
 
+/** A man with his back turned only finds the ball once his head comes round or hands go up. */
+internal fun PlaySim.sees(a: Actor): Boolean {
+    if (a.offense || !a.blind || ball.tipped) return true
+    val handsUp = ball.landing().third < 0.3f
+    return handsUp || ball.age > 0.3f + (1f - a.awareness) * 0.35f
+}
+
 private fun PlaySim.offenseBeforeThrow(a: Actor) {
     when {
         a === qb -> pocket(a)
         a.role == Role.OL -> protect(a)
         a === runningBack && isRunPlay -> {}
+        a === runningBack && faking -> a.runTo(los - 1f, mid, 0.9f, ease = false)
         // On a run call the receivers stalk block.
         isRunPlay -> blockNearest(a)
         a === runningBack && elapsed < 2.2f && pickUpBlitz(a) -> {}
@@ -58,6 +67,7 @@ private fun PlaySim.offenseBeforeThrow(a: Actor) {
 private fun PlaySim.pocket(q: Actor) {
     q.face = 1
     if (phase != Phase.DROPBACK) return
+    if (handOffPending || faking) { q.runTo(runningBack.x, runningBack.y, 0.35f); q.face = 1; return }
     var tx = los - 7f
     var ty = q.y
     val rusher = actors.filter { !it.offense && it.free && it.foe == null }.minByOrNull { it.distanceTo(q) }
@@ -80,8 +90,21 @@ private fun PlaySim.pickUpBlitz(back: Actor): Boolean {
 private fun PlaySim.runRoute(r: Actor) {
     val point = r.route.getOrNull(r.routeIndex)
     if (point != null) {
-        r.runTo(point.first, point.second, 1f, ease = false)
-        if (r.distanceTo(point.first, point.second) < 0.8f) r.routeIndex++
+        // Gear down to plant before a sharp break; round off gentle ones.
+        val next = r.route.getOrNull(r.routeIndex + 1)
+        var sharp = next == null && r.checkdown
+        if (next != null) {
+            val ax = point.first - r.x
+            val ay = point.second - r.y
+            val bx = next.first - point.first
+            val by = next.second - point.second
+            val len = hypot(ax, ay) * hypot(bx, by)
+            sharp = len > 0.1f && (ax * bx + ay * by) / len < 0.55f
+        }
+        val dist = r.distanceTo(point.first, point.second)
+        val pace = if (sharp && dist < 2.5f) 0.7f + r.agility * 0.15f else 1f
+        r.runTo(point.first, point.second, pace, ease = false)
+        if (dist < if (sharp) 0.9f else 1.6f) r.routeIndex++
         return
     }
     if (r.checkdown) {
@@ -121,6 +144,9 @@ private fun PlaySim.defenseBeforeThrow(d: Actor, dt: Float) {
     val ballMan = if (handedToBack()) runningBack else qb
     when {
         d.role == Role.DL || d.blitz -> rush(d, ballMan)
+        // Play action: linebackers and the box safety bite; sharp ones recover sooner.
+        playAction && !isRunPlay && (d.role == Role.LB || d.role == Role.S && !d.deepZone) &&
+            elapsed < 1.35f - d.awareness * 0.5f -> d.runTo(los + 1f, mid, 0.8f)
         // Run read: the second level fills, the deep man stays honest.
         reading && isRunPlay && phase == Phase.DROPBACK && !d.deepZone -> d.runTo(los + 2f, ballMan.y, 0.9f)
         d.mark != null -> manCover(d, d.mark!!, dt)
@@ -146,18 +172,43 @@ private fun PlaySim.rush(d: Actor, target: Actor) {
         d.diveAt(target.x + target.vx * 0.2f, target.y + target.vy * 0.2f)
 }
 
+/** How late a defender sees what his man is doing: 150 to 300 ms. */
+private fun PlaySim.readLag(d: Actor) = (0.3f - d.awareness * 0.15f) / skill.coerceIn(0.9f, 1.1f)
+
 private fun PlaySim.manCover(d: Actor, m: Actor, dt: Float) {
-    val k = (dt / (d.reaction / skill)).coerceAtMost(1f)
-    d.seenVx += (m.vx - d.seenVx) * k
-    d.seenVy += (m.vy - d.seenVy) * k
-    // Give a cushion off the snap, then close into the hip pocket.
-    val cushion = max(0.8f, 4f - elapsed * 1.6f) + max(0f, d.seenVx - 5f) * 0.25f
-    val inside = if (m.y < mid) 0.6f else -0.6f
     if (m.x < los + 1f && m === runningBack) {
         d.runTo(los + 4f, m.y, 0.7f)
+        return
+    }
+    handFight(d, m, dt)
+    val lag = readLag(d)
+    val (px, py, pvx, pvy) = m.past(lag)
+    // Stay a step inside and on top: take away the slant and post, give up the outside.
+    val cushion = max(0.6f, 3f - elapsed * 1.6f) + max(0f, pvx - 6f) * 0.2f
+    val inside = if (m.y < mid) 1.3f else -1.3f
+    val tx = px + pvx * (lag + 0.25f) + cushion
+    val ty = py + pvy * (lag + 0.25f) + inside
+    d.runTo(tx, ty, 1f, ease = false)
+    if (d.distanceTo(tx, ty) < 0.7f) { d.wantX = pvx; d.wantY = pvy }
+}
+
+/** A jam or a clean release off the line, then light contact in tight coverage. */
+private fun PlaySim.handFight(d: Actor, m: Actor, dt: Float) {
+    val gap = d.distanceTo(m)
+    if (gap > 1.4f || !d.free || !m.upright) return
+    val side = if (m.y > d.y) 1f else -1f
+    if (!d.fought && m.x < los + 6f) {
+        d.fought = true
+        if (d.release + rng.nextFloat() * 0.5f > m.release + 0.25f) {
+            m.vx *= 0.45f; m.vy = m.vy * 0.45f + side * 1.5f
+        } else {
+            d.vx *= 0.4f; d.vy -= side * 2f
+            m.vy += side * 1.5f
+        }
     } else {
-        d.runTo(m.x + d.seenVx * 0.3f + cushion, m.y + d.seenVy * 0.3f + inside, 1f, ease = false)
-        if (d.distanceTo(m.x + cushion, m.y + inside) < 0.6f) { d.wantX = d.seenVx; d.wantY = d.seenVy }
+        val drag = 1f - dt * (0.4f + d.release)
+        m.vx *= drag
+        m.vy *= drag
     }
 }
 
@@ -167,12 +218,15 @@ private fun PlaySim.zoneCover(d: Actor) {
         // Stay on top of everything in this part of the field.
         val width = if (zoneCoverage) 11f else 30f
         val threat = receivers.filter { abs(it.y - zy) < width }.maxByOrNull { it.x }
-        val x = max(zx, (threat?.x ?: zx) + 3.5f).coerceAtMost(108f)
+        val x = max(zx, (threat?.x ?: zx) + 5.5f).coerceAtMost(108f)
         val y = if (threat != null && threat.x > zx - 8f) (threat.y * 0.7f + zy * 0.3f) else zy
         d.runTo(x, y, if (elapsed < 0.6f) 0.5f else 0.95f)
     } else {
         val man = receivers.filter { it.distanceTo(zx, zy) < 9f }.minByOrNull { it.distanceTo(d) }
-        if (man != null) d.runTo(man.x + 1.2f, man.y * 0.8f + zy * 0.2f, 0.9f)
+        if (man != null) {
+            val (px, py) = man.past(readLag(d))
+            d.runTo(px + 1.2f, py * 0.8f + zy * 0.2f, 0.9f)
+        }
         else d.runTo(zx, zy + (qb.y - zy) * 0.15f, 0.6f)
     }
 }
