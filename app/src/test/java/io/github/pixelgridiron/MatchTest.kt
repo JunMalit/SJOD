@@ -60,4 +60,27 @@ class MatchTest {
             assertNotEquals(m.playerScore, m.cpuScore)
         }
     }
+
+    /** Run and pass plays must always reach a whistle and survive the wind down. */
+    @Test fun livePlaysAlwaysEnd() {
+        repeat(300) { seed ->
+            val rng = Random(seed)
+            val sim = PlaySim(if (seed % 5 == 0) 97f else 25f, 35f, 1f, rng)
+            if (seed % 2 == 0) sim.runPlay() else sim.snap()
+            var frames = 0
+            while (sim.result == null && frames++ < 3600) {
+                sim.update(1f / 60f)
+                if (frames == 90 && seed % 2 == 1) sim.receivers[seed % 5].let { sim.throwBall(it.x + 4f, it.y) }
+            }
+            assertNotNull("play never ended, seed $seed", sim.result)
+            repeat(200) { sim.update(1f / 60f) }
+        }
+    }
+
+    @Test fun interceptionReturnedToTheGoalScores() {
+        val m = Match()
+        m.apply(PlayResult(PlayEnd.INTERCEPTION, 0f, 5f))
+        assertEquals(6, m.cpuScore)
+        assertTrue(m.awaitingConversion)
+    }
 }

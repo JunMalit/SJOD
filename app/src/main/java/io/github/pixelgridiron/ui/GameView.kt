@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
+import io.github.pixelgridiron.engine.Actor
 import io.github.pixelgridiron.engine.CpuDrive
 import io.github.pixelgridiron.engine.Difficulty
 import io.github.pixelgridiron.engine.DriveEvent
@@ -61,6 +62,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var touching = false
     private var gestureUsed = false
     private var aiming = false
+    /** The finger went down on the quarterback before the snap. */
+    private var grabbedQb = false
 
     fun resume() {
         if (running) return
@@ -153,6 +156,11 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         screen = Screen.PLAY
     }
 
+    private fun endPlay(play: PlaySim) {
+        play.result?.let { match.apply(it) }
+        advance()
+    }
+
     private fun startKick() {
         kick = Kick(if (match.awaitingConversion) 20 else match.fieldGoalDistance())
         screen = Screen.KICK
@@ -161,9 +169,12 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun cameraFor(play: PlaySim): Float {
         val view = renderer.width / Renderer.SCALE_X
+        val carrier = play.carrier
         val focus = when {
             play.ball.inAir -> play.ball.x - view * 0.5f
-            else -> (play.carrier ?: play.qb).x - view * 0.28f
+            // A returner heads the other way, so give him room in front.
+            carrier != null && !carrier.offense -> carrier.x - view * 0.7f
+            else -> (carrier ?: play.qb).x - view * 0.28f
         }
         return focus.coerceIn(-10f, 110f - view)
     }
@@ -174,14 +185,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.PLAY -> {
                 val play = sim ?: return
                 play.update(dt)
-                camera += (cameraFor(play) - camera) * (dt * 8f).coerceAtMost(1f)
-                if (play.phase == Phase.OVER) {
-                    timer += dt
-                    if (timer > 1.7f) {
-                        play.result?.let { match.apply(it) }
-                        advance()
-                    }
-                }
+                camera += (cameraFor(play) - camera) * (dt * 6f).coerceAtMost(1f)
+                // Let the play wind down; a tap skips ahead.
+                if (play.phase == Phase.OVER && play.overTime > 3.2f) endPlay(play)
             }
             Screen.KICK -> {
                 val k = kick ?: return
@@ -245,10 +251,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.HELP -> {
                 renderer.fill(c, 0, 0, renderer.width, 200, NAVY)
                 title(c, "HOW TO PLAY", 8, 2)
-                listOf("TAP TO SNAP. AUDIBLE CHANGES THE ROUTES.",
-                    "DRAG BACK FROM ANYWHERE TO AIM, LET GO TO THROW.",
-                    "TAP YOUR RUNNING BACK EARLY TO HAND OFF.",
-                    "SWIPE FORWARD AS QB TO RUN.",
+                listOf("TAP YOUR RUNNING BACK TO CALL A RUN.",
+                    "DRAG THE QB TO SNAP, PULL BACK, LET GO TO THROW.",
+                    "THROW BACKWARDS TO SCRAMBLE.",
+                    "AUDIBLE CHANGES THE ROUTES.",
                     "RUNNING: SWIPE UP OR DOWN TO JUKE.",
                     "SWIPE FORWARD TO DIVE, BACK TO STIFF ARM.",
                     "KICKS: TAP FOR AIM, TAP FOR POWER.",
@@ -314,8 +320,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         renderer.scoreboard(c, match, right = if (conversion) "2 PT TRY" else match.downText())
         pauseButton(c)
         if (play.phase == Phase.PRE_SNAP) {
-            renderer.panel(c, renderer.width / 2 - 28, 32, 57, 11, OUTLINE)
-            title(c, "TAP TO SNAP", 35, 1, GOLD)
+            renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
+            title(c, "TAP RB TO RUN - DRAG QB TO PASS", 35, 1, GOLD)
             button(c, 38, 176, 66, "AUDIBLE") { play.newRoutes() }
             if (match.down == 4 && !conversion) {
                 button(c, renderer.width - 38, 176, 66, "PUNT") { match.punt(); advance() }
@@ -324,7 +330,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, renderer.width - 110, 176, 66, "FIELD GOAL") { startKick() }
             }
         }
-        if (play.phase == Phase.OVER) title(c, play.message, 80, 3)
+        if (play.phase == Phase.OVER) title(c, play.message, 60, 3)
+        else if (play.flashTime > 0f) title(c, play.flash, 34, 1, CREAM)
     }
 
     private fun drawCpu(c: Canvas) {
@@ -335,14 +342,14 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val time = if (now.quarter > 4) "OT" else "Q${now.quarter} ${s / 60}:${(s % 60).toString().padStart(2, '0')}"
         renderer.scoreboard(c, match, now.playerScore, now.cpuScore, time)
         pauseButton(c)
-        // Mini field: the CPU attacks right to left.
+        // Mini field: the CPU attacks left to right.
         val left = 30
         val w = renderer.width - 60
         renderer.fill(c, left - 12, 22, w + 24, 30, 0xFF4F8A4B.toInt())
-        renderer.fill(c, left - 12, 22, 12, 30, HOME.jerseyShade)
-        renderer.fill(c, left + w, 22, 12, 30, AWAY.jerseyShade)
+        renderer.fill(c, left - 12, 22, 12, 30, AWAY.jerseyShade)
+        renderer.fill(c, left + w, 22, 12, 30, HOME.jerseyShade)
         for (i in 0..10) renderer.fill(c, left + w * i / 10, 22, 1, 30, 0x90F4F1E8.toInt())
-        val bx = left + (w * (100f - now.los) / 100f).toInt()
+        val bx = left + (w * now.los / 100f).toInt()
         c.drawBitmap(Sprites.ball, (bx - 4).toFloat(), 33f, renderer.paint)
         shown.takeLast(7).forEachIndexed { i, e ->
             title(c, e.text, 62 + i * 14, 1, if (e === now) GOLD else CREAM)
@@ -356,7 +363,22 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     // ---- input ----
 
     private fun aimPoint(play: PlaySim): Pair<Float, Float> =
-        play.aimTarget((dragX - downX) / Renderer.SCALE_X, (dragY - downY) / Renderer.SCALE_Y)
+        play.aimTarget((dragX - downX) * AIM_GAIN_X, -(dragY - downY) * AIM_GAIN_Y)
+
+    private fun distanceTo(a: Actor, x: Float, y: Float) =
+        hypot(x - renderer.screenX(a.x, camera), y - (renderer.screenY(a.y) - 8f))
+
+    private fun onPress() {
+        val play = sim ?: return
+        if (play.phase == Phase.OVER && play.overTime > 0.9f) {
+            endPlay(play)
+            touching = false
+            return
+        }
+        if (play.phase != Phase.PRE_SNAP) return
+        val qb = distanceTo(play.qb, downX, downY)
+        grabbedQb = qb < 30f && qb <= distanceTo(play.runningBack, downX, downY)
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -375,8 +397,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 touching = true
                 gestureUsed = false
                 aiming = false
+                grabbedQb = false
                 downX = x; downY = y; dragX = x; dragY = y
                 if (screen == Screen.KICK) kick?.tap()
+                if (screen == Screen.PLAY) onPress()
             }
             MotionEvent.ACTION_MOVE -> if (touching) {
                 dragX = x; dragY = y
@@ -398,13 +422,18 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val dx = dragX - downX
         val dy = dragY - downY
         when (play.phase) {
-            // Pulling backwards aims a pass.
-            Phase.DROPBACK -> if (!gestureUsed && dx < -6 && !play.pastLine()) aiming = true
-            Phase.CARRY -> if (!gestureUsed && hypot(dx, dy) > 14) {
+            // Pulling the quarterback snaps the ball and starts aiming in one motion.
+            Phase.PRE_SNAP -> if (grabbedQb && hypot(dx, dy) > 8) {
+                match.snap()
+                play.snap()
+                aiming = true
+            }
+            Phase.DROPBACK -> if (!gestureUsed && !play.isRunPlay && hypot(dx, dy) > 8 && !play.pastLine()) aiming = true
+            Phase.CARRY -> if (!gestureUsed && !aiming && hypot(dx, dy) > 14) {
                 gestureUsed = true
                 when {
                     abs(dy) > abs(dx) -> play.juke(if (dy > 0) 1f else -1f)
-                    dx > 0 -> play.dive()
+                    dx < 0 -> play.dive()
                     else -> play.stiffArm()
                 }
             }
@@ -414,27 +443,18 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun onRelease() {
         val play = sim ?: return
-        val dx = dragX - downX
-        val dy = dragY - downY
-        val tap = hypot(dx, dy) < 8
+        val tap = hypot(dragX - downX, dragY - downY) < 8
         when (play.phase) {
-            Phase.PRE_SNAP -> if (tap) {
+            Phase.PRE_SNAP -> if (tap && distanceTo(play.runningBack, downX, downY) < 22 && !grabbedQb) {
                 match.snap()
-                play.snap()
+                play.runPlay()
             }
             Phase.DROPBACK -> when {
-                gestureUsed -> {}
-                tap -> {
-                    // A tap on the running back hands the ball off.
-                    val rx = (play.runningBack.x - camera) * Renderer.SCALE_X
-                    val ry = renderer.screenY(play.runningBack.y) - 8f
-                    if (hypot(downX - rx, downY - ry) < 22) play.handOff()
-                }
-                aiming && dx < -6 -> {
+                tap -> if (distanceTo(play.runningBack, downX, downY) < 22) play.handOff()
+                aiming -> {
                     val (tx, ty) = aimPoint(play)
-                    play.throwBall(tx, ty)
+                    if (play.isBackward(tx)) play.scramble() else play.throwBall(tx, ty)
                 }
-                !aiming && dx > 20 && dx > abs(dy) -> play.scramble()
             }
             else -> {}
         }
@@ -442,5 +462,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private companion object {
         const val STEP = 1f / 60f
+        /** Yards of throw per buffer pixel of drag. */
+        const val AIM_GAIN_X = 0.5f
+        const val AIM_GAIN_Y = 0.4f
     }
 }

@@ -3,19 +3,19 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.1: one full game, you vs the CPU
-You play your team's offense. The CPU's possessions are simulated play by play.
+## Version 0.3: one full game, you vs the CPU
+You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers and overtime.
 
 ## Controls
 | Action | Input |
 |---|---|
-| Snap | Tap |
+| Run play | Tap the running back before the snap |
+| Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
+| Scramble | Release a throw aimed backwards |
 | New routes | AUDIBLE button |
-| Pass | Drag back from anywhere to aim, release to throw |
-| Hand off | Tap the running back right after the snap |
-| Quarterback run | Swipe forward |
+| Skip the celebration | Tap after the whistle |
 | Juke | Swipe up or down while running |
 | Dive / stiff arm | Swipe forward / back while running |
 | Kick | Tap to lock aim, tap to lock power |
@@ -27,7 +27,11 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 
 ## Where things live
 - `engine/Match.kt` - rules, clock and score
-- `engine/PlaySim.kt` - player movement, passing, tackling
+- `engine/PlaySim.kt` - the flow of a play: snap, throw, tackle
+- `engine/Brains.kt` - how the 22 players think
+- `engine/Blocking.kt` - line battles and downfield blocks
+- `engine/BallPlay.kt` - catches, tips, interceptions
+- `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics
 - `engine/CpuDrive.kt` - simulated CPU possessions
 - `engine/Kick.kt` - kick meters
 - `ui/GameView.kt` - game loop, screens, touch

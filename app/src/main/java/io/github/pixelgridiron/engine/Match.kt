@@ -99,7 +99,9 @@ class Match(
         when (result.end) {
             PlayEnd.TOUCHDOWN -> touchdown()
             PlayEnd.SAFETY -> safety()
-            PlayEnd.INTERCEPTION, PlayEnd.FUMBLE -> {
+            PlayEnd.INTERCEPTION, PlayEnd.FUMBLE -> if (result.end == PlayEnd.INTERCEPTION && result.spot <= 0f) {
+                pickSix()
+            } else {
                 // The defense takes over where the play ended. An end zone pick is a touchback.
                 val newSpot = if (spot >= 100f) 20f else (100f - spot).coerceIn(1f, 99f)
                 changePossession(newSpot)
@@ -136,6 +138,18 @@ class Match(
         if (isOvertime && overtimeDrives % 2 == 1 && playerScore != cpuScore) {
             val leader = if (playerScore > cpuScore) Side.PLAYER else Side.CPU
             if (leader == possession) { awaitingConversion = false; gameOver = true }
+        }
+    }
+
+    /** An interception run all the way back. */
+    private fun pickSix() {
+        possession = possession.other
+        if (isOvertime) {
+            // The defense was level or ahead already, so this wins it.
+            addPoints(possession, 6)
+            gameOver = true
+        } else {
+            touchdown()
         }
     }
 

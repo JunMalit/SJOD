@@ -69,6 +69,16 @@ object Sprites {
         }
     }
 
+    /** The ball on end, for the tumble after it gets knocked around. */
+    val ballUpright: Bitmap by lazy {
+        val pixels = IntArray(ball.width * ball.height)
+        ball.getPixels(pixels, 0, ball.width, 0, 0, ball.width, ball.height)
+        val out = IntArray(pixels.size)
+        for (y in 0 until ball.height) for (x in 0 until ball.width)
+            out[x * ball.height + (ball.height - 1 - y)] = pixels[y * ball.width + x]
+        Bitmap.createBitmap(out, ball.height, ball.width, Bitmap.Config.ARGB_8888)
+    }
+
     val ball: Bitmap by lazy {
         val art = listOf("..OOOOO..", ".OLLLLLO.", "OLLWWWLLO", "OLWLWLWLO", "OllLLLllO", ".OlllllO.", "..OOOOO..")
         val pixels = IntArray(9 * 7)

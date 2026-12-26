@@ -2,144 +2,177 @@ package io.github.pixelgridiron.engine
 
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.min
+import kotlin.math.sin
 import kotlin.random.Random
 
 /** Field width in yards (y axis). x runs from 0 (own goal) to 100 (opponent goal). */
 const val FIELD_WIDTH = 53.3f
 
-enum class Role { QB, RB, WR, TE, OL, DL, LB, CB, S }
-
-class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, val speed: Float) {
-    var vx = 0f
-    var vy = 0f
-    var down = false
-    var stun = 0f
-    /** Route waypoints for receivers, in field coordinates. */
-    var route: List<Pair<Float, Float>> = emptyList()
-    var routeIndex = 0
-    var mark: Actor? = null
-    /** Seconds a pass rusher stays blocked. */
-    var shedIn = 0f
-    var throwPose = 0f
-
-    fun moveToward(tx: Float, ty: Float, dt: Float, pace: Float = 1f) {
-        val dx = tx - x
-        val dy = ty - y
-        val d = hypot(dx, dy)
-        if (d < 0.15f) { vx = 0f; vy = 0f; return }
-        val step = min(d, speed * pace * dt)
-        vx = dx / d * speed * pace
-        vy = dy / d * speed * pace
-        x += dx / d * step
-        y += dy / d * step
-    }
-
-    fun distanceTo(o: Actor) = hypot(x - o.x, y - o.y)
-}
-
-class Ball(var x: Float, var y: Float) {
-    var height = 1f
-    var inAir = false
-    var fromX = 0f
-    var fromY = 0f
-    var toX = 0f
-    var toY = 0f
-    var time = 0f
-    var duration = 1f
-    var peak = 3f
-}
-
 enum class Phase { PRE_SNAP, DROPBACK, PASS, CARRY, OVER }
 
-/** One live play on the field, stepped at a fixed rate by the UI. */
+/**
+ * One live play on the field, stepped at a fixed rate by the UI.
+ * This file holds the flow of the play; player behaviour is in Brains.kt,
+ * blocking in Blocking.kt and everything that touches a free ball in BallPlay.kt.
+ */
 class PlaySim(
-    private val los: Float,
+    internal val los: Float,
     private val firstDownAt: Float,
-    private val skill: Float,
-    private val rng: Random = Random.Default,
+    internal val skill: Float,
+    internal val rng: Random = Random.Default,
 ) {
     val actors = mutableListOf<Actor>()
     var phase = Phase.PRE_SNAP
-        private set
+        internal set
     lateinit var qb: Actor
         private set
     lateinit var runningBack: Actor
         private set
+    /** Eligible receivers. */
     val receivers = mutableListOf<Actor>()
     var carrier: Actor? = null
-        private set
+        internal set
     val ball = Ball(los, FIELD_WIDTH / 2)
     var result: PlayResult? = null
         private set
     var message = ""
         private set
+    /** A short call-out while the play is still live, such as TIPPED or PANCAKE. */
+    var flash = ""
+        private set
+    var flashTime = 0f
+        private set
     var elapsed = 0f
         private set
+    /** Seconds since the whistle. */
+    var overTime = 0f
+        private set
+    var zoneCoverage = false
+        private set
 
-    private var dive = -1f
+    private var clock = 0f
     private var jukeTime = 0f
     private var jukeDir = 0f
-    private var immune = 0f
+    private var juked = false
+    internal var immune = 0f
     private var moveCooldown = 0f
+    /** When the ball first left the quarterback's hands or legs became a run; defenses read it. */
+    internal var runReadAt = -1f
+    /** Sideline position a called run aims for until it crosses the line. */
+    private var lane: Float? = null
+
+    private var handOffIn = 0f
+    private var handOffPending = false
+    var isRunPlay = false
+        private set
 
     init { lineUp() }
 
+    internal val mid get() = FIELD_WIDTH / 2
+
     private fun add(role: Role, offense: Boolean, x: Float, y: Float, speed: Float): Actor {
-        val pace = if (offense) speed else speed * (0.9f + skill * 0.1f)
+        val pace = speed * (0.96f + rng.nextFloat() * 0.08f) * if (offense) 1f else 0.9f + skill * 0.1f
         val a = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
+        a.power = 0.8f + rng.nextFloat() * 0.4f
+        a.reaction = 0.15f + rng.nextFloat() * 0.25f
+        a.aggression = 0.6f + rng.nextFloat() * 0.8f
         actors.add(a)
         return a
     }
 
     private fun lineUp() {
-        actors.clear()
-        receivers.clear()
-        val mid = FIELD_WIDTH / 2
-        qb = add(Role.QB, true, los - 5f, mid, 6.4f)
-        runningBack = add(Role.RB, true, los - 6f, mid + 4f, 7.6f)
-        val wr1 = add(Role.WR, true, los - 0.6f, 7f, 8.0f)
-        val wr2 = add(Role.WR, true, los - 0.6f, FIELD_WIDTH - 7f, 8.0f)
-        val te = add(Role.TE, true, los - 1f, mid + 10f, 6.8f)
-        val line = listOf(-6f, -2f, 2f, 6f).map { add(Role.OL, true, los - 0.8f, mid + it, 5f) }
-        receivers.addAll(listOf(wr1, wr2, te, runningBack))
+        qb = add(Role.QB, true, los - 5f, mid, 6.6f)
+        runningBack = add(Role.RB, true, los - 5.5f, mid + 7f, 7.6f)
+        val wr1 = add(Role.WR, true, los - 0.6f, 5f, 8.0f)
+        val wr2 = add(Role.WR, true, los - 0.6f, FIELD_WIDTH - 5f, 8.0f)
+        val slot = add(Role.WR, true, los - 1.2f, 13f, 7.8f)
+        val te = add(Role.TE, true, los - 1f, mid + 11f, 6.9f)
+        for (dy in listOf(-6f, -3f, 0f, 3f, 6f)) add(Role.OL, true, los - 0.8f, mid + dy, 5f)
+        receivers.addAll(listOf(wr1, wr2, slot, te, runningBack))
 
-        line.forEach { blocker ->
-            val rusher = add(Role.DL, false, los + 0.8f, blocker.y, 5.8f)
-            rusher.mark = blocker
-            rusher.shedIn = (2.0f + rng.nextFloat() * 3.0f) / skill
-        }
-        add(Role.LB, false, los + 5f, mid + 6f, 6.6f).mark = runningBack
-        add(Role.LB, false, los + 6f, mid - 5f, 6.6f)
-        add(Role.CB, false, los + 4f, wr1.y + 0.5f, 7.6f).mark = wr1
-        add(Role.CB, false, los + 4f, wr2.y - 0.5f, 7.6f).mark = wr2
-        add(Role.S, false, los + 13f, mid + 5f, 7.2f).mark = te
+        for (dy in listOf(-7f, -2.3f, 2.3f, 7f)) add(Role.DL, false, los + 0.9f, mid + dy, 5.7f)
+        val lb1 = add(Role.LB, false, los + 5f, mid + 5f, 6.7f)
+        val lb2 = add(Role.LB, false, los + 5f, mid - 4f, 6.7f)
+        val cb1 = add(Role.CB, false, los + 5f, wr1.y + 0.5f, 7.7f)
+        val cb2 = add(Role.CB, false, los + 5f, wr2.y - 0.5f, 7.7f)
+        val nickel = add(Role.CB, false, los + 4f, slot.y + 1f, 7.5f)
+        val ss = add(Role.S, false, los + 9f, mid + 11f, 7.3f)
+        val fs = add(Role.S, false, los + 14f, mid - 2f, 7.4f)
+        callDefense(lb1, lb2, cb1, cb2, nickel, ss, fs)
         newRoutes()
+    }
+
+    /** Man or zone, and sometimes a blitz. */
+    private fun callDefense(lb1: Actor, lb2: Actor, cb1: Actor, cb2: Actor, nickel: Actor, ss: Actor, fs: Actor) {
+        val (wr1, wr2, slot, te) = receivers
+        zoneCoverage = rng.nextFloat() < 0.45f
+        val blitzers = mutableListOf<Actor>()
+        if (rng.nextFloat() < 0.22f + (skill - 1f) * 0.4f) {
+            val pool = mutableListOf(lb1, lb2, nickel, ss)
+            blitzers.add(pool.removeAt(rng.nextInt(pool.size)))
+            if (rng.nextFloat() < 0.3f) blitzers.add(pool.removeAt(rng.nextInt(pool.size)))
+        }
+        blitzers.forEach { it.blitz = true }
+
+        if (zoneCoverage) {
+            fun zone(d: Actor, depth: Float, y: Float, deep: Boolean) {
+                d.zone = (los + depth).coerceAtMost(107f) to y
+                d.deepZone = deep
+            }
+            zone(cb1, 16f, 8f, true)
+            zone(fs, 18f, mid, true)
+            zone(cb2, 16f, FIELD_WIDTH - 8f, true)
+            zone(nickel, 5f, 10f, false)
+            zone(lb2, 7f, mid - 7f, false)
+            zone(lb1, 7f, mid + 6f, false)
+            zone(ss, 6f, FIELD_WIDTH - 11f, false)
+        } else {
+            cb1.mark = wr1
+            cb2.mark = wr2
+            nickel.mark = slot
+            ss.mark = te
+            lb1.mark = runningBack
+            fs.zone = los + 15f to mid
+            fs.deepZone = true
+            lb2.zone = los + 7f to mid
+            // Someone has to cover for the blitzer.
+            val spare = mutableListOf(lb2, fs)
+            for (b in blitzers) {
+                val m = b.mark ?: continue
+                val cover = spare.firstOrNull { !it.blitz && it.mark == null } ?: continue
+                cover.mark = m
+                cover.zone = null
+                cover.deepZone = false
+                b.mark = null
+            }
+        }
     }
 
     /** Picks fresh routes for every receiver. Also used by the audible button. */
     fun newRoutes() {
         if (phase != Phase.PRE_SNAP) return
         for (r in receivers) {
-            val inward = if (r.y < FIELD_WIDTH / 2) 1f else -1f
+            val inward = if (r.y < mid) 1f else -1f
             val x = r.x
             val y = r.y
-            val routes: List<List<Pair<Float, Float>>> = if (r.role == Role.RB) listOf(
-                listOf(x + 3f to y + 9f, x + 14f to y + 12f),
-                listOf(x + 8f to y - 12f, x + 16f to y - 14f),
-                listOf(x + 7f to y + 2f),
+            // Each route is its waypoints plus whether the receiver sits down at the end.
+            val routes: List<Pair<List<Pair<Float, Float>>, Boolean>> = if (r.role == Role.RB) listOf(
+                listOf(x + 3f to y + 9f, x + 9f to y + 12f) to true,
+                listOf(x + 6f to y - 14f, x + 9f to y - 17f) to true,
+                listOf(x + 9f to y + 1f) to true,
+                listOf(x + 4f to y + 10f, x + 30f to y + 14f) to false,
             ) else listOf(
-                listOf(x + 45f to y),                                  // go
-                listOf(x + 11f to y, x + 9f to y + inward * 2f),       // curl
-                listOf(x + 7f to y, x + 24f to y + inward * 17f),      // post
-                listOf(x + 9f to y, x + 10f to y + inward * 20f),      // in
-                listOf(x + 3f to y, x + 20f to y + inward * 15f),      // slant
-                listOf(x + 12f to y, x + 25f to y - inward * 5f),      // corner
+                listOf(x + 45f to y) to false,                                      // go
+                listOf(x + 11f to y, x + 9f to y + inward * 2f) to true,            // curl
+                listOf(x + 7f to y, x + 24f to y + inward * 17f) to false,          // post
+                listOf(x + 9f to y, x + 10f to y + inward * 20f) to false,          // in
+                listOf(x + 3f to y, x + 20f to y + inward * 15f) to false,          // slant
+                listOf(x + 12f to y, x + 25f to y - inward * 5f) to false,          // corner
             )
-            r.route = routes[rng.nextInt(routes.size)].map { (px, py) ->
-                px.coerceAtMost(108f) to py.coerceIn(2f, FIELD_WIDTH - 2f)
-            }
+            val (points, sits) = routes[rng.nextInt(routes.size)]
+            r.route = points.map { (px, py) -> px.coerceAtMost(108f) to py.coerceIn(2f, FIELD_WIDTH - 2f) }
             r.routeIndex = 0
+            r.checkdown = sits
         }
     }
 
@@ -147,267 +180,275 @@ class PlaySim(
         if (phase == Phase.PRE_SNAP) phase = Phase.DROPBACK
     }
 
-    /** Aim target for a drag of (dx, dy) yards pulled back from the passer. */
+    /** Snaps and hands the ball to the running back. */
+    fun runPlay() {
+        if (phase != Phase.PRE_SNAP) return
+        snap()
+        isRunPlay = true
+        handOffPending = true
+        handOffIn = 0.4f
+        runReadAt = 0.55f
+    }
+
+    /** Aim target for an offset from the passer in yards, limited to the longest possible throw. */
     fun aimTarget(dx: Float, dy: Float): Pair<Float, Float> {
-        var tx = -dx * 2.4f
-        var ty = -dy * 2.4f
+        var tx = dx
+        var ty = dy
         val d = hypot(tx, ty)
         if (d > MAX_THROW) { tx *= MAX_THROW / d; ty *= MAX_THROW / d }
         return (qb.x + tx) to (qb.y + ty)
     }
 
+    /** A throw aimed behind the passer means "scramble". */
+    fun isBackward(tx: Float) = tx < qb.x - 3f
+
     fun flightPeak(dist: Float) = 1.5f + dist * 0.14f
 
+    /** True once the passer may no longer throw. */
+    fun pastLine() = qb.x > los + 0.2f
+
     fun throwBall(tx: Float, ty: Float) {
-        if (phase != Phase.DROPBACK || qb.x > los + 0.2f) return
+        if (phase != Phase.DROPBACK || isRunPlay || !qb.upright || pastLine()) return
         val dist = hypot(tx - qb.x, ty - qb.y)
         if (dist < 3f) return
-        ball.inAir = true
-        ball.fromX = qb.x; ball.fromY = qb.y
         // Longer throws are a little less accurate.
         val wobble = dist * 0.025f
-        ball.toX = tx + (rng.nextFloat() - 0.5f) * wobble * 2
-        ball.toY = ty + (rng.nextFloat() - 0.5f) * wobble * 2
-        ball.time = 0f
-        ball.duration = 0.35f + dist / 27f
-        ball.peak = flightPeak(dist)
+        actors.forEach { it.ballCool = 0f }
+        ball.x = qb.x
+        ball.y = qb.y
+        ball.launch(
+            tx + (rng.nextFloat() - 0.5f) * wobble * 2,
+            ty + (rng.nextFloat() - 0.5f) * wobble * 2,
+            0.35f + dist / 27f,
+            flightPeak(dist),
+        )
         qb.throwPose = 0.4f
+        qb.face = 1
         phase = Phase.PASS
     }
 
     fun handOff() {
-        if (phase != Phase.DROPBACK || qb.distanceTo(runningBack) > 9f || elapsed > 1.6f) return
-        runningBack.x = qb.x + 0.5f
-        runningBack.y = qb.y
-        giveBall(runningBack)
+        if (phase != Phase.DROPBACK || isRunPlay || qb.distanceTo(runningBack) > 9f || elapsed > 1.6f) return
+        isRunPlay = true
+        handOffPending = true
+        handOffIn = 0.15f
+        runReadAt = elapsed
     }
 
     /** The quarterback tucks the ball and runs. */
     fun scramble() {
-        if (phase == Phase.DROPBACK) giveBall(qb)
+        if (phase != Phase.DROPBACK || !qb.upright) return
+        runReadAt = elapsed
+        lane = bestLane(qb)
+        giveBall(qb)
     }
 
     /** Ball carrier moves. dir is -1 (up screen) or 1 (down screen). */
     fun juke(dir: Float) {
-        if (phase != Phase.CARRY || moveCooldown > 0f) return
+        if (!userCarrying() || moveCooldown > 0f) return
         jukeDir = dir
         jukeTime = 0.28f
         immune = 0.25f
-        moveCooldown = 0.6f
+        moveCooldown = 0.55f
+        juked = true
     }
 
     fun dive() {
-        if (phase != Phase.CARRY || dive >= 0f) return
-        dive = 0.25f
+        val c = carrier ?: return
+        if (!userCarrying()) return
+        c.diveAt(c.x + 5f, c.y + c.vy * 0.2f, 1.6f)
     }
 
     fun stiffArm() {
-        if (phase != Phase.CARRY || moveCooldown > 0f) return
+        if (!userCarrying() || moveCooldown > 0f) return
         immune = 0.45f
         moveCooldown = 1.4f
     }
 
-    private fun giveBall(a: Actor) {
+    private fun userCarrying() = phase == Phase.CARRY && carrier?.offense == true && carrier?.free == true
+
+    internal fun giveBall(a: Actor) {
+        a.release()
         carrier = a
         phase = Phase.CARRY
+        ball.hold(a)
+        if (runReadAt < 0f) runReadAt = elapsed
+    }
+
+    internal fun call(text: String) {
+        flash = text
+        flashTime = 1f
     }
 
     fun update(dt: Float) {
-        if (phase == Phase.PRE_SNAP || phase == Phase.OVER) return
+        clock += dt
+        if (flashTime > 0f) flashTime -= dt
+        if (phase == Phase.PRE_SNAP) { fidget(dt); return }
+        if (phase == Phase.OVER) { aftermath(dt); return }
         elapsed += dt
         if (immune > 0f) immune -= dt
         if (moveCooldown > 0f) moveCooldown -= dt
-        for (a in actors) {
-            if (a.stun > 0f) a.stun -= dt
-            if (a.throwPose > 0f) a.throwPose -= dt
-        }
-        moveReceivers(dt)
-        moveBlockers(dt)
-        moveDefense(dt)
-        for (a in actors) a.y = a.y.coerceIn(-1f, FIELD_WIDTH + 1f)
-        moveBall(dt)
-        if (phase == Phase.CARRY) moveCarrier(dt)
-        checkTackles()
+        for (a in actors) { a.wantX = 0f; a.wantY = 0f }
+
+        updateHandOff(dt)
+        think(dt)
+        moveCarrier(dt)
+        updateBlocks(dt)
+        for (a in actors) a.step(dt)
+        spreadOut()
+        updateBall(dt)
+        if (phase == Phase.CARRY) checkCarrierBounds()
+        checkTackles(dt)
     }
 
-    private fun moveReceivers(dt: Float) {
-        for (r in receivers) {
-            if (r === carrier || r.down) continue
-            val c = carrier
-            if (phase == Phase.CARRY && c != null) { block(r, dt); continue }
-            if (phase == Phase.PASS && hypot(r.x - ball.toX, r.y - ball.toY) < 8f) {
-                r.moveToward(ball.toX, ball.toY, dt)
-                continue
-            }
-            val point = r.route.getOrNull(r.routeIndex)
-            if (point == null) { r.vx = 0f; r.vy = 0f; continue }
-            r.moveToward(point.first, point.second, dt)
-            if (hypot(r.x - point.first, r.y - point.second) < 0.4f) r.routeIndex++
+    /** Players don't stand like statues while waiting for the snap. */
+    private fun fidget(dt: Float) {
+        actors.forEachIndexed { i, a ->
+            if (a.offense || a.role == Role.DL) return@forEachIndexed
+            val sway = sin(clock * (1.3f + i % 3 * 0.4f) + i * 2f)
+            a.wantX = 0f
+            a.wantY = if (abs(sway) > 0.75f) sway * 0.9f else 0f
+            // A blitzer creeps toward the line: a tell for sharp eyes.
+            if (a.blitz && clock > 1f && a.x > los + 2.5f) a.wantX = -0.6f
+            a.step(dt)
+            a.face = -1
         }
     }
 
-    private fun block(blocker: Actor, dt: Float) {
-        val threat = actors.filter { !it.offense && !it.down && it.stun <= 0f }
-            .minByOrNull { it.distanceTo(blocker) } ?: return
-        blocker.moveToward(threat.x - 0.6f, threat.y, dt, 0.85f)
-        if (blocker.distanceTo(threat) < 1.1f && rng.nextFloat() < dt * 3f) threat.stun = 0.45f
-    }
-
-    private fun moveBlockers(dt: Float) {
-        for (a in actors) {
-            if (a.role == Role.QB && a !== carrier) {
-                if (phase == Phase.DROPBACK) a.moveToward(los - 7f, a.y, dt, 0.5f) else { a.vx = 0f; a.vy = 0f }
-            }
-            if (a.role != Role.OL) continue
-            if (phase == Phase.CARRY) { block(a, dt); continue }
-            val rusher = actors.firstOrNull { it.mark === a } ?: continue
-            if (rusher.shedIn > 0f) a.moveToward(rusher.x - 0.9f, rusher.y, dt, 0.6f) else { a.vx = 0f; a.vy = 0f }
+    private fun updateHandOff(dt: Float) {
+        if (!handOffPending || phase != Phase.DROPBACK) return
+        handOffIn -= dt
+        runningBack.runTo(qb.x + 0.6f, qb.y + 0.6f, 1f, ease = false)
+        qb.face = if (runningBack.x < qb.x) -1 else 1
+        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.35f) {
+            handOffPending = false
+            if (!runningBack.upright) return
+            lane = bestLane(runningBack)
+            giveBall(runningBack)
         }
     }
 
-    private fun moveDefense(dt: Float) {
-        val c = carrier
-        for (d in actors) {
-            if (d.offense || d.down) continue
-            if (d.stun > 0f) { d.vx = 0f; d.vy = 0f; continue }
-            if (d.role == Role.DL) {
-                if (d.shedIn > 0f) {
-                    d.shedIn -= dt
-                    // Blocked: push the lineman back slowly.
-                    d.moveToward(qb.x, qb.y, dt, 0.07f)
-                    continue
-                }
-                val t = c ?: qb
-                d.moveToward(t.x, t.y, dt)
-                continue
-            }
-            val crossedLine = c != null && (c.x > los || c !== qb)
-            if (c != null && crossedLine) {
-                // Lead the runner a little.
-                val lead = min(0.5f, d.distanceTo(c) / 16f)
-                d.moveToward(c.x + c.vx * lead, c.y + c.vy * lead, dt)
-            } else if (phase == Phase.PASS && hypot(d.x - ball.toX, d.y - ball.toY) < 13f) {
-                if (ball.time > 0.3f / skill) d.moveToward(ball.toX, ball.toY, dt)
-            } else {
-                val m = d.mark
-                if (m != null) {
-                    val cushion = if (d.role == Role.S) 9f else 2.2f
-                    d.moveToward(m.x + cushion, m.y, dt, if (elapsed < 0.4f) 0.3f else 0.92f)
-                } else {
-                    d.moveToward(los + 8f, qb.y - 4f, dt, 0.4f)
-                }
-            }
-        }
-    }
-
-    private fun moveBall(dt: Float) {
-        if (!ball.inAir) {
-            val holder = carrier ?: qb
-            ball.x = holder.x; ball.y = holder.y; ball.height = 1f
-            return
-        }
-        ball.time += dt
-        val p = (ball.time / ball.duration).coerceAtMost(1f)
-        ball.x = ball.fromX + (ball.toX - ball.fromX) * p
-        ball.y = ball.fromY + (ball.toY - ball.fromY) * p
-        ball.height = 1f + ball.peak * 4f * p * (1f - p)
-
-        if (p > 0.08f && p < 0.85f && ball.height < 2.6f) {
-            val batter = actors.firstOrNull {
-                !it.offense && it.stun <= 0f && hypot(it.x - ball.x, it.y - ball.y) < 0.8f
-            }
-            if (batter != null && rng.nextFloat() < 0.4f * skill) { incomplete("BATTED DOWN"); return }
-            if (batter != null) batter.stun = 0.3f
-        }
-        if (p >= 1f) arrive()
-    }
-
-    private fun arrive() {
-        ball.inAir = false
-        val catcher = receivers.minByOrNull { hypot(it.x - ball.toX, it.y - ball.toY) }
-            ?.takeIf { hypot(it.x - ball.toX, it.y - ball.toY) < 2.2f }
-        val defender = actors.filter { !it.offense && it.stun <= 0f }
-            .minByOrNull { hypot(it.x - ball.toX, it.y - ball.toY) }
-            ?.takeIf { hypot(it.x - ball.toX, it.y - ball.toY) < 1.6f }
-        val out = ball.toY < 0f || ball.toY > FIELD_WIDTH || ball.toX > 110f
-        val roll = rng.nextFloat()
-        when {
-            out -> incomplete("OUT OF BOUNDS")
-            catcher != null && defender == null ->
-                if (roll < 0.94f) catchBall(catcher) else incomplete("DROPPED")
-            catcher != null && defender != null -> when {
-                roll < 0.55f / skill -> catchBall(catcher)
-                roll > 1f - 0.14f * skill -> intercept()
-                else -> incomplete("BROKEN UP")
-            }
-            defender != null -> if (roll < 0.4f * skill) intercept() else incomplete("INCOMPLETE")
-            else -> incomplete("INCOMPLETE")
-        }
-    }
-
-    private fun catchBall(a: Actor) {
-        giveBall(a)
-        immune = 0.15f
-        if (a.x >= 100f) finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
-    }
-
-    private fun incomplete(text: String) {
-        ball.inAir = false
-        ball.height = 0f
-        finish(PlayEnd.INCOMPLETE, los, text)
-    }
-
-    private fun intercept() = finish(PlayEnd.INTERCEPTION, ball.toX, "INTERCEPTED!")
+    /** The widest hole along the line. */
+    private fun bestLane(runner: Actor): Float = listOf(-10f, -4.5f, -1.5f, 1.5f, 4.5f, 10f)
+        .map { mid + it }
+        .maxByOrNull { y ->
+            val gap = actors.filter { !it.offense && it.upright }.minOf { it.distanceTo(los + 2f, y) }
+            gap + rng.nextFloat() * 2f - abs(y - runner.y) * 0.12f
+        } ?: mid
 
     private fun moveCarrier(dt: Float) {
         val c = carrier ?: return
-        var forward = c.speed
+        if (phase != Phase.CARRY || !c.upright) return
+        ball.hold(c)
+        if (!c.offense) { returnKick(c); return }
         var sideways = 0f
+        // Carrying the ball costs a step.
+        var forward = c.speed * 0.93f
+        val hole = lane
+        if (hole != null && !juked && c.x < los + 1.5f) {
+            sideways = ((hole - c.y) * 3f).coerceIn(-c.speed, c.speed)
+            if (abs(hole - c.y) > 3f) forward *= 0.7f
+        }
+        c.wantX = forward
+        c.wantY = sideways
         if (jukeTime > 0f) {
             jukeTime -= dt
-            sideways = jukeDir * 12f
-            forward *= 0.6f
-        }
-        if (dive >= 0f) {
-            dive -= dt
-            forward = c.speed * 1.7f
-        }
-        c.vx = forward
-        c.vy = sideways
-        c.x += forward * dt
-        c.y += sideways * dt
-        ball.x = c.x; ball.y = c.y
-        when {
-            c.x >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
-            c.y < 0f || c.y > FIELD_WIDTH -> downAt(c, PlayEnd.OUT_OF_BOUNDS, "OUT OF BOUNDS")
-            dive < 0f && dive > -0.5f -> { c.down = true; downAt(c, PlayEnd.TACKLED, "DIVE") }
+            // A juke is a hard plant: it beats momentum.
+            c.vy = jukeDir * 11f
+            c.vx = c.speed * 0.6f
+            c.wantY = c.vy
         }
     }
 
-    private fun checkTackles() {
+    private fun checkCarrierBounds() {
+        val c = carrier ?: return
+        if (c.offense) {
+            when {
+                c.x >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
+                c.y < 0f || c.y > FIELD_WIDTH -> downAt(c, c.x, PlayEnd.OUT_OF_BOUNDS, "OUT OF BOUNDS")
+                c.act == Act.DOWN -> downAt(c, c.x, PlayEnd.TACKLED, "DIVE")
+            }
+        } else {
+            when {
+                c.x <= 0f -> finish(PlayEnd.INTERCEPTION, 0f, "PICK SIX!")
+                c.y < 0f || c.y > FIELD_WIDTH -> finish(PlayEnd.INTERCEPTION, c.x, "INTERCEPTED!")
+                c.act == Act.DOWN -> finish(PlayEnd.INTERCEPTION, c.x, "INTERCEPTED!")
+            }
+        }
+    }
+
+    private fun checkTackles(dt: Float) {
         if (phase != Phase.DROPBACK && phase != Phase.CARRY) return
-        val target = carrier ?: qb
+        val c = carrier ?: qb
         for (d in actors) {
-            if (d.offense || d.down || d.stun > 0f || (d.role == Role.DL && d.shedIn > 0f)) continue
-            if (d.distanceTo(target) > 1.0f) continue
-            if (phase == Phase.CARRY && immune > 0f) { d.stun = 1.1f; continue }
-            if (phase == Phase.CARRY && rng.nextFloat() < 0.14f / skill) {
-                d.stun = 1.1f
-                immune = 0.2f
+            if (d.offense == c.offense || d.stun > 0f || d.act == Act.DOWN) continue
+            val diving = d.act == Act.DIVE
+            val dist = d.distanceTo(c)
+            if (d.foe != null) {
+                // A blocked man can still reach out as the runner goes by.
+                if (dist > 1.1f || rng.nextFloat() > dt * 1.2f) continue
+            } else if (dist > if (diving) 1.25f else 0.95f) continue
+            if (phase == Phase.CARRY && immune > 0f) { d.knockDown(0.8f); continue }
+            val breakChance = when {
+                phase != Phase.CARRY -> 0.06f
+                c.offense -> (if (diving) 0.24f else 0.15f) / skill
+                else -> 0.15f
+            } + (if (d.foe != null) 0.35f else 0f) + if (c === runningBack) 0.08f else 0f
+            if (rng.nextFloat() < breakChance) {
+                d.knockDown(0.9f)
+                c.vx *= 0.7f
+                c.vy *= 0.7f
+                immune = 0.25f
+                call("BROKEN TACKLE")
                 continue
             }
-            target.down = true
-            d.down = true
-            if (rng.nextFloat() < 0.012f) finish(PlayEnd.FUMBLE, target.x, "FUMBLE!")
-            else downAt(target, PlayEnd.TACKLED, "TACKLED")
+            tackle(c, d)
             return
         }
     }
 
-    private fun downAt(a: Actor, end: PlayEnd, text: String) {
-        val spot = a.x
+    private fun tackle(c: Actor, d: Actor) {
+        val spot = c.x + c.vx * 0.06f
+        // Both bodies share the momentum of the hit.
+        val mx = c.vx * 0.65f + d.vx * 0.35f
+        val my = c.vy * 0.65f + d.vy * 0.35f
+        c.knockDown(1.4f)
+        d.knockDown(1.0f)
+        c.vx = mx; c.vy = my; d.vx = mx; d.vy = my
+        // Teammates who like contact pile on.
+        for (o in actors) {
+            if (o.offense != c.offense && o !== d && o.free && o.distanceTo(c) < 3f &&
+                rng.nextFloat() < 0.35f * o.aggression) o.diveAt(c.x, c.y, 1.1f)
+        }
+        when {
+            !c.offense -> finish(PlayEnd.INTERCEPTION, spot, "INTERCEPTED!")
+            rng.nextFloat() < 0.012f -> {
+                popLoose(c, mx, my)
+                finish(PlayEnd.FUMBLE, spot, "FUMBLE!")
+            }
+            else -> downAt(c, spot, PlayEnd.TACKLED, "TACKLED")
+        }
+    }
+
+    private fun popLoose(from: Actor, mx: Float, my: Float) {
+        carrier = null
+        ball.x = from.x
+        ball.y = from.y
+        ball.height = 1f
+        ball.inAir = true
+        ball.live = false
+        ball.tipped = true
+        ball.vx = mx * 0.6f + rng.nextFloat() * 6f - 3f
+        ball.vy = my * 0.6f + rng.nextFloat() * 8f - 4f
+        ball.vz = 4f + rng.nextFloat() * 3f
+        ball.gravity = 22f
+        from.ballCool = 2f
+    }
+
+    internal fun downAt(a: Actor, spot: Float, end: PlayEnd, text: String) {
         val yards = Math.round(spot - los)
         when {
+            spot >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
             spot <= 0f -> finish(PlayEnd.SAFETY, 0f, "SAFETY!")
             a === qb && spot < los && end == PlayEnd.TACKLED -> finish(PlayEnd.SACK, spot, "SACKED $yards")
             spot >= firstDownAt && firstDownAt < 100f -> finish(end, spot, "FIRST DOWN!")
@@ -415,17 +456,39 @@ class PlaySim(
         }
     }
 
-    private fun finish(end: PlayEnd, spot: Float, text: String) {
+    internal fun finish(end: PlayEnd, spot: Float, text: String) {
         if (result != null) return
         phase = Phase.OVER
         message = text
+        flashTime = 0f
         result = PlayResult(end, spot, elapsed)
     }
 
-    /** True once the passer may no longer throw. */
-    fun pastLine() = qb.x > los + 0.2f || abs(qb.y - FIELD_WIDTH / 2) > 40f
-
     companion object {
         const val MAX_THROW = 55f
+    }
+
+    private fun aftermath(dt: Float) {
+        overTime += dt
+        settle(dt)
+        for (a in actors) a.step(dt, 11f)
+        spreadOut()
+        val c = carrier
+        if (ball.inAir) {
+            ball.fly(dt, rng)
+            recoverLooseBall()
+        } else {
+            ball.hold(c ?: qb)
+            // Spike it after scoring.
+            val scored = result?.end == PlayEnd.TOUCHDOWN || message == "PICK SIX!"
+            if (scored && c != null && overTime > 1.1f && c.upright) {
+                c.throwPose = 0.4f
+                popLoose(c, 0f, 0f)
+                ball.vx = c.face * 1.5f
+                ball.vy = 0f
+                ball.vz = -9f
+                ball.height = 2f
+            }
+        }
     }
 }

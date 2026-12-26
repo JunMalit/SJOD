@@ -3,7 +3,7 @@ package io.github.pixelgridiron.ui
 import io.github.pixelgridiron.engine.Role
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
+import io.github.pixelgridiron.engine.Act
 import io.github.pixelgridiron.engine.Actor
 import io.github.pixelgridiron.engine.FIELD_WIDTH
 import io.github.pixelgridiron.engine.Kick
@@ -11,6 +11,7 @@ import io.github.pixelgridiron.engine.Match
 import io.github.pixelgridiron.engine.Phase
 import io.github.pixelgridiron.engine.PlaySim
 import kotlin.math.hypot
+import kotlin.math.sin
 
 const val OUTLINE = 0xFF1D1922.toInt()
 const val CREAM = 0xFFF4F1E8.toInt()
@@ -21,8 +22,8 @@ const val GREY = 0xFF93A0B0.toInt()
 /** Draws into a low resolution canvas that is later scaled up with hard pixel edges. */
 class Renderer {
     val paint = Paint().apply { isAntiAlias = false }
-    private val src = Rect()
-    private val dst = Rect()
+    /** Bitmaps need their own paint: [fill] leaves its alpha behind, which made players see-through. */
+    private val sprites = Paint().apply { isAntiAlias = false; isFilterBitmap = false }
 
     var width = 360
     val height = 200
@@ -38,7 +39,9 @@ class Renderer {
         fill(c, x + 1, y + 1, w - 2, 1, 0x40FFFFFF)
     }
 
-    private fun sx(x: Float, camera: Float) = Math.round((x - camera) * SCALE_X)
+    /** The offense attacks right to left. [camera] is the field x at the right edge of the screen. */
+    fun screenX(x: Float, camera: Float) = width - Math.round((x - camera) * SCALE_X)
+    private fun sx(x: Float, camera: Float) = screenX(x, camera)
     fun screenY(y: Float) = FIELD_TOP + Math.round(y * SCALE_Y)
 
     fun field(c: Canvas, camera: Float, los: Float?, firstDown: Float?) {
@@ -46,7 +49,7 @@ class Renderer {
         // Mowing stripes every five yards, end zones in team colors.
         var yard = -10
         while (yard < 110) {
-            val x = sx(yard.toFloat(), camera)
+            val x = sx(yard + 5f, camera)
             val color = when {
                 yard < 0 -> HOME.jerseyShade
                 yard >= 100 -> AWAY.jerseyShade
@@ -95,7 +98,7 @@ class Renderer {
     private fun crowd(c: Canvas, camera: Float) {
         fill(c, 0, 14, width, FIELD_TOP - 14, 0xFF3B3447.toInt())
         val shirts = intArrayOf(HOME.jersey, AWAY.jersey, CREAM, GOLD, GREY, HOME.jerseyShade)
-        val offset = Math.round(camera * SCALE_X * 0.5f)
+        val offset = -Math.round(camera * SCALE_X * 0.5f)
         for (row in 0..2) {
             var i = offset.floorDiv(7) - 1
             while (i * 7 - offset < width) {
@@ -113,23 +116,32 @@ class Renderer {
 
     private fun sprite(c: Canvas, team: Team, a: Actor, sim: PlaySim, aiming: Boolean,
                        camera: Float, time: Float) {
-        val moving = hypot(a.vx, a.vy) > 0.8f
+        val speed = hypot(a.vx, a.vy)
         val preSnap = sim.phase == Phase.PRE_SNAP
+        val moving = !preSnap && speed > 0.8f
         val hasBall = !sim.ball.inAir && a === (sim.carrier ?: sim.qb)
+        // Each player breathes and celebrates on his own beat.
+        val beat = time * 7f + System.identityHashCode(a) % 17
+        val cheer = a.celebrating && !moving && sin(beat) > -0.2f
         val pose = when {
-            a.down -> if (hasBall) Pose.DOWN_BALL else if (a.offense) Pose.DOWN else Pose.DIVE
+            a.act == Act.DIVE -> Pose.DIVE
+            a.act == Act.DOWN -> if (hasBall) Pose.DOWN_BALL else if (a.pancaked || a.offense) Pose.DOWN else Pose.DIVE
             a.throwPose > 0f -> Pose.THROW
             aiming && a === sim.qb -> Pose.AIM
+            cheer -> Pose.AIM
             preSnap && (a.role == Role.OL || a.role == Role.DL) -> Pose.CROUCH
-            moving -> if (hasBall) Pose.RUN_BALL else Pose.RUN
+            a.foe != null -> if (sin(beat * 1.7f) > 0f) Pose.CROUCH else Pose.STAND
+            moving || preSnap && speed > 0.3f -> if (hasBall) Pose.RUN_BALL else Pose.RUN
             else -> if (hasBall) Pose.STAND_BALL else Pose.STAND
         }
-        val mirrored = if (moving && !preSnap) a.vx < -0.3f else !a.offense
+        var lift = 0
+        if (a.act == Act.DIVE) lift = 2 + Math.round(a.actTime.coerceAtLeast(0f) * 10f)
+        if (cheer) lift = Math.round(kotlin.math.abs(sin(beat)) * 4f)
         val x = sx(a.x, camera)
         val y = screenY(a.y)
         fill(c, x - 4, y - 1, 9, 2, 0x50000000)
-        c.drawBitmap(Sprites.get(team, pose, mirrored, (time * 12).toInt()),
-            (x - Sprites.ANCHOR_X).toFloat(), (y - Sprites.ANCHOR_Y).toFloat(), paint)
+        c.drawBitmap(Sprites.get(team, pose, a.face > 0, (a.stride * 2.6f).toInt()),
+            (x - Sprites.ANCHOR_X).toFloat(), (y - Sprites.ANCHOR_Y - lift).toFloat(), sprites)
     }
 
     private fun ring(c: Canvas, x: Int, y: Int, color: Int) {
@@ -162,7 +174,9 @@ class Renderer {
 
         for (a in sim.actors.sortedBy { it.y }) sprite(c, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
 
-        if (aim != null) {
+        if (aim != null && sim.isBackward(aim.first)) {
+            PixelFont.centered(c, paint, "SCRAMBLE", sx(sim.qb.x, camera), screenY(sim.qb.y) - 32, GOLD, 1)
+        } else if (aim != null) {
             val (tx, ty) = aim
             val dist = hypot(tx - sim.qb.x, ty - sim.qb.y)
             val peak = sim.flightPeak(dist)
@@ -181,7 +195,11 @@ class Renderer {
             val x = sx(sim.ball.x, camera)
             val y = screenY(sim.ball.y)
             fill(c, x - 2, y - 1, 5, 2, 0x60000000)
-            c.drawBitmap(Sprites.ball, (x - 4).toFloat(), (y - Math.round(sim.ball.height * SCALE_Y) - 8).toFloat(), paint)
+            // Chest high at about the middle of a standing player.
+            val lift = Math.round(sim.ball.height * SCALE_Y * 1.6f) + 4
+            val tumbling = sim.ball.tipped && (sim.ball.spin * 2).toInt() % 2 == 1
+            val art = if (tumbling) Sprites.ballUpright else Sprites.ball
+            c.drawBitmap(art, (x - art.width / 2).toFloat(), (y - lift - art.height / 2).toFloat(), sprites)
         }
     }
 
@@ -221,12 +239,12 @@ class Renderer {
             val endY = 170f - 124f * reach
             val x = cx + (endX - cx) * p
             val y = 170f + (endY - 170f) * p - 40f * p * (1 - p)
-            c.drawBitmap(Sprites.ball, x - 4, y - 3, paint)
+            c.drawBitmap(Sprites.ball, x - 4, y - 3, sprites)
         } else {
-            c.drawBitmap(Sprites.ball, (cx - 4).toFloat(), 166f, paint)
+            c.drawBitmap(Sprites.ball, (cx - 4).toFloat(), 166f, sprites)
         }
         val step = if (flying) (kick.flight * 8).toInt().coerceAtMost(2) else 0
-        c.drawBitmap(Sprites.get(HOME, Pose.KICK, false, step), cx - 34f, 146f, paint)
+        c.drawBitmap(Sprites.get(HOME, Pose.KICK, false, step), cx - 34f, 146f, sprites)
 
         // Aim arrow and power meter.
         val ax = cx + Math.round(kick.aim * 60)
