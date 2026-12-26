@@ -16,12 +16,14 @@ enum class Phase { PRE_SNAP, DROPBACK, PASS, CARRY, OVER }
  * blocking in Blocking.kt and everything that touches a free ball in BallPlay.kt.
  */
 class PlaySim(
-    internal val los: Float,
+    val los: Float,
     private val firstDownAt: Float,
     internal val skill: Float,
     internal val rng: Random = Random.Default,
-    /** Same seed, same players: keeps ratings steady for a whole game. */
-    private val rosterSeed: Long = rng.nextLong(),
+    /** The same players all game. */
+    val rosters: Rosters = Rosters(rng.nextLong()),
+    /** Chance of each foul on this snap. Empty means a clean play. */
+    odds: Map<Foul, Float> = emptyMap(),
 ) {
     val actors = mutableListOf<Actor>()
     var phase = Phase.PRE_SNAP
@@ -77,28 +79,68 @@ class PlaySim(
     var playAction = false
     internal val faking get() = playAction && !isRunPlay && elapsed < 0.7f
 
-    init { lineUp() }
+    /** The flag on this play, if any. */
+    var flag: Flag? = null
+        internal set
+    var flagAge = 0f
+        internal set
+    internal var plan: Foul? = null
+    internal var jumper: Actor? = null
+    internal var jumpAt = 0f
+    internal var jumpTime = 0f
+    internal var setTime = 0f
+    internal var foulAt = 0f
+    /** One offside in three comes free at the quarterback. */
+    internal var unabated = false
+    internal var holder: Actor? = null
+    internal var held: Actor? = null
+    internal var grabTime = 0f
+    internal var lateHitter: Actor? = null
+    var taunter: Actor? = null
+        internal set
+    /** 0 means nobody can get hurt. */
+    var injuryRisk = 0f
+    var injury: Injury? = null
+        internal set
+    internal var softTissueChecked = false
+    /** Seconds after the whistle before the referee explains a flag. */
+    val announced get() = flag != null && overTime >= ANNOUNCE_AT
+
+    init {
+        lineUp()
+        // Blitzes draw more holding and roughing; tight man coverage draws more grabbing.
+        val blitzing = actors.any { it.blitz }
+        plan = pickFoul(odds.mapValues { (foul, p) -> p * when {
+            blitzing && (foul == Foul.ROUGHING_PASSER || foul == Foul.OFF_HOLDING) -> 1.35f
+            !zoneCoverage && (foul == Foul.DEF_HOLDING || foul == Foul.DEF_INTERFERENCE) -> 1.2f
+            zoneCoverage && (foul == Foul.DEF_HOLDING || foul == Foul.DEF_INTERFERENCE) -> 0.8f
+            else -> 1f
+        } }, rng)
+        if (plan != null) {
+            jumpAt = 0.4f + rng.nextFloat() * 2.5f
+            unabated = rng.nextFloat() < 0.33f
+            foulAt = 0.4f + rng.nextFloat() * 1.3f
+        }
+    }
 
     internal val mid get() = FIELD_WIDTH / 2
 
     private fun add(role: Role, offense: Boolean, x: Float, y: Float, speed: Float): Actor {
-        val pace = speed * (0.96f + rng.nextFloat() * 0.08f) * if (offense) 1f else 0.9f + skill * 0.1f
-        val a = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
-        val roster = Random(rosterSeed + actors.size * 7919L)
-        repeat(4) { roster.nextFloat() }
-        fun rate() = (roster.nextFloat() + roster.nextFloat()) / 2f
-        val quick = rate()
-        val aware = rate()
-        val tough = rate()
-        val tempo = 0.93f + rate() * 0.14f
-        val b = Actor(role, offense, a.x, a.y, a.speed * tempo)
-        b.hands = rate()
-        b.release = rate()
-        b.agility = quick
-        b.awareness = aware
-        b.accel = 20f + quick * 8f
-        b.power = 0.75f + tough * 0.5f
-        b.reaction = 0.42f - aware * 0.24f + rng.nextFloat() * 0.04f
+        val slot = actors.size
+        val p = rosters.inSlot(slot)
+        fun u(r: Int) = Player.unit(r)
+        val pace = speed * (0.9f + u(p.spd) * 0.2f) * (0.98f + rng.nextFloat() * 0.04f) *
+            if (offense) 1f else 0.9f + skill * 0.1f
+        val b = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
+        b.slot = slot
+        b.player = p
+        b.hands = u(p.hnd)
+        b.release = u(p.tec)
+        b.agility = u(p.agi)
+        b.awareness = u(p.awr)
+        b.accel = 20f + u(p.agi) * 8f
+        b.power = 0.75f + u(p.str) * 0.5f
+        b.reaction = 0.42f - u(p.awr) * 0.24f + rng.nextFloat() * 0.04f
         b.aggression = 0.6f + rng.nextFloat() * 0.8f
         actors.add(b)
         return b
@@ -176,7 +218,7 @@ class PlaySim(
 
     /** Picks fresh routes for every receiver. Also used by the audible button. */
     fun newRoutes() {
-        if (phase != Phase.PRE_SNAP) return
+        if (phase != Phase.PRE_SNAP || !isSet) return
         newFormation()
         for (r in receivers) {
             val inward = if (r.y < mid) 1f else -1f
@@ -217,14 +259,47 @@ class PlaySim(
         runningBack.y = mid + dy
     }
 
+    /** Where each man is headed while the offense hurries to the line without a huddle. */
+    private var spots: List<Pair<Float, Float>>? = null
+
+    /** False while a no huddle offense is still getting into place. */
+    val isSet: Boolean get() = spots == null
+
+    /** No huddle: everyone starts where the last play left him and hustles back. */
+    fun hustleFrom(last: List<Pair<Float, Float>>) {
+        if (phase != Phase.PRE_SNAP || last.size != actors.size) return
+        spots = actors.map { it.x to it.y }
+        actors.forEachIndexed { i, a ->
+            a.x = last[i].first.coerceIn(los - 30f, los + 30f).coerceIn(-9f, 109f)
+            a.y = last[i].second.coerceIn(0f, FIELD_WIDTH)
+        }
+    }
+
+    private fun hustle(dt: Float) {
+        val to = spots ?: return
+        var ready = true
+        actors.forEachIndexed { i, a ->
+            val (x, y) = to[i]
+            a.runTo(x, y)
+            a.step(dt)
+            if (a.offense && a.distanceTo(x, y) > 0.6f) ready = false
+        }
+        if (!ready) return
+        // The defense is wherever it managed to get to.
+        for (a in actors) { a.vx = 0f; a.vy = 0f; a.face = if (a.offense) 1 else -1 }
+        actors.forEachIndexed { i, a -> if (a.offense) { a.x = to[i].first; a.y = to[i].second } }
+        spots = null
+    }
+
     fun snap() {
-        if (phase == Phase.PRE_SNAP) phase = Phase.DROPBACK
+        if (phase == Phase.PRE_SNAP && isSet && foulsAtSnap()) phase = Phase.DROPBACK
     }
 
     /** Snaps and hands the ball to the running back. */
     fun runPlay() {
-        if (phase != Phase.PRE_SNAP) return
+        if (phase != Phase.PRE_SNAP || !isSet) return
         snap()
+        if (phase != Phase.DROPBACK) return
         isRunPlay = true
         handOffPending = true
         handOffIn = 0.12f
@@ -254,7 +329,7 @@ class PlaySim(
         val dist = hypot(tx - qb.x, ty - qb.y)
         if (dist < 3f) return
         // Longer throws are a little less accurate.
-        val wobble = dist * if (bullet) 0.02f else 0.028f
+        val wobble = dist * (if (bullet) 0.02f else 0.028f) * (1.5f - Player.unit(qb.player.tec))
         // Anyone running downfield has to find the ball first.
         actors.forEach { it.ballCool = 0f; it.blind = !it.offense && it.vx > 2.5f }
         ball.x = qb.x
@@ -326,7 +401,11 @@ class PlaySim(
     fun update(dt: Float) {
         clock += dt
         if (flashTime > 0f) flashTime -= dt
-        if (phase == Phase.PRE_SNAP) { fidget(dt); return }
+        if (flag != null) flagAge += dt
+        if (phase == Phase.PRE_SNAP) {
+            if (isSet) { fidget(dt); preSnapFouls(dt) } else hustle(dt)
+            return
+        }
         if (phase == Phase.OVER) { aftermath(dt); return }
         elapsed += dt
         if (immune > 0f) immune -= dt
@@ -337,6 +416,8 @@ class PlaySim(
         think(dt)
         moveCarrier(dt)
         updateBlocks(dt)
+        liveFouls(dt)
+        nonContactInjury()
         for (a in actors) a.step(dt)
         spreadOut()
         updateBall(dt)
@@ -347,7 +428,7 @@ class PlaySim(
     /** Players don't stand like statues while waiting for the snap. */
     private fun fidget(dt: Float) {
         actors.forEachIndexed { i, a ->
-            if (a.offense || a.role == Role.DL) return@forEachIndexed
+            if (a.offense || a.role == Role.DL || a === jumper) return@forEachIndexed
             val sway = sin(clock * (1.3f + i % 3 * 0.4f) + i * 2f)
             a.wantX = 0f
             a.wantY = if (abs(sway) > 0.75f) sway * 0.9f else 0f
@@ -436,9 +517,11 @@ class PlaySim(
                 phase != Phase.CARRY -> 0.06f
                 c.offense -> (if (diving) 0.24f else 0.15f) / skill
                 else -> 0.15f
-            } + (if (d.foe != null) 0.35f else 0f) + if (c === runningBack) 0.1f else 0f
+            } + (if (d.foe != null) 0.35f else 0f) + (if (c === runningBack) 0.05f else 0f) +
+                (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f
             if (rng.nextFloat() < breakChance) {
                 d.knockDown(0.9f)
+                hurt(d, 0.008f)
                 c.vx *= 0.7f
                 c.vy *= 0.7f
                 immune = 0.25f
@@ -451,6 +534,7 @@ class PlaySim(
     }
 
     private fun tackle(c: Actor, d: Actor) {
+        tackleFouls(c, d)
         val spot = c.x + c.vx * 0.06f
         // Both bodies share the momentum of the hit.
         val mx = c.vx * 0.65f + d.vx * 0.35f
@@ -461,8 +545,13 @@ class PlaySim(
         // Teammates who like contact pile on.
         for (o in actors) {
             if (o.offense != c.offense && o !== d && o.free && o.distanceTo(c) < 3f &&
-                rng.nextFloat() < 0.35f * o.aggression) o.diveAt(c.x, c.y, 1.1f)
+                rng.nextFloat() < 0.35f * o.aggression) {
+                o.diveAt(c.x, c.y, 1.1f)
+                hurt(o, 0.003f)
+            }
         }
+        hurt(c, 0.016f)
+        hurt(d, 0.009f)
         when {
             !c.offense -> finish(PlayEnd.INTERCEPTION, spot, "INTERCEPTED!")
             rng.nextFloat() < 0.012f -> {
@@ -510,11 +599,14 @@ class PlaySim(
     companion object {
         const val MAX_THROW = 55f
         const val MAX_BULLET = 34f
+        const val ANNOUNCE_AT = 1.8f
     }
 
     private fun aftermath(dt: Float) {
         overTime += dt
+        deadBallFouls()
         settle(dt)
+        penaltyShow()
         for (a in actors) a.step(dt, 11f)
         spreadOut()
         val c = carrier

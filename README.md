@@ -3,10 +3,10 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.5: one full game, you vs the CPU
+## Version 0.8: one full game, you vs the CPU
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
-turnovers and overtime.
+turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
 
 ## Controls
 | Action | Input |
@@ -15,7 +15,8 @@ turnovers and overtime.
 | Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
 | Scramble | Release a throw aimed backwards |
 | New routes and formation | AUDIBLE button |
-| Lob / bullet pass | Tap the left side of the field |
+| Lob / bullet pass | LOB/BULLET button (works mid play) or tap the left side |
+| Timeout, tempo, roster | COACH button, before the snap or after the whistle |
 | Play action | PA button before the snap |
 | Skip the celebration | Tap after the whistle |
 | Juke | Swipe up or down while running |
@@ -34,6 +35,9 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/Blocking.kt` - line battles and downfield blocks
 - `engine/BallPlay.kt` - catches, tips, interceptions
 - `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics
+- `engine/Roster.kt` - players, ratings and backups
+- `engine/Penalty.kt`, `engine/Fouls.kt` - flag odds and how players commit fouls
+- `engine/Injury.kt` - who gets hurt and when
 - `engine/CpuDrive.kt` - simulated CPU possessions
 - `engine/Kick.kt` - kick meters
 - `ui/GameView.kt` - game loop, screens, touch

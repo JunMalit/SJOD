@@ -23,6 +23,7 @@ object PixelFont {
     private val wide: Map<Char, IntArray> = mapOf(
         'M' to intArrayOf(17, 27, 21, 17, 17),
         'W' to intArrayOf(17, 17, 21, 27, 17),
+        '#' to intArrayOf(10, 31, 10, 31, 10),
     )
 
     private fun columns(ch: Char) = if (ch in wide) 5 else 3

@@ -158,6 +158,8 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         a.rollIn -= dt
         if (a.rollIn > 0f) continue
         a.rollIn = 0.4f
+        // A man being held isn't going anywhere.
+        if (a === holder) continue
         val roll = rng.nextFloat()
         val ballNear = c != null && d.distanceTo(c) < 3f
         val shed = ((if (a.role == Role.OL) 0.085f else 0.32f) - edge * 0.08f).coerceIn(0.03f, 0.35f) *
@@ -165,10 +167,12 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         when {
             roll < (0.014f + edge * 0.03f) -> {
                 d.knockDown(1.7f, pancake = true)
+                hurt(d, 0.025f)
                 call("PANCAKE!")
             }
             roll < 0.02f + (0.008f - edge * 0.025f).coerceAtLeast(0f) -> {
                 a.knockDown(1.5f, pancake = true)
+                hurt(a, 0.025f)
                 d.noBlock = 1f
             }
             roll < 0.03f + shed -> {

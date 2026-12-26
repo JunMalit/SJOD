@@ -269,6 +269,11 @@ internal fun PlaySim.returnKick(c: Actor) {
 /** After the whistle: momentum carries everyone, then they celebrate, sulk or jog back. */
 internal fun PlaySim.settle(dt: Float) {
     val end = result?.end ?: return
+    // Nothing happened: nobody has anything to cheer about yet.
+    if (end == PlayEnd.DEAD) {
+        for (a in actors) { a.release(); a.wantX = 0f; a.wantY = 0f }
+        return
+    }
     val turnover = end == PlayEnd.INTERCEPTION || end == PlayEnd.FUMBLE
     val gain = (result?.spot ?: los) - los
     val offenseHappy = !turnover && end != PlayEnd.SACK && end != PlayEnd.SAFETY && end != PlayEnd.INCOMPLETE &&
@@ -294,6 +299,31 @@ internal fun PlaySim.settle(dt: Float) {
         } else if (i % 4 != 0) {
             // Trudge back toward the huddle.
             a.runTo(los + if (a.offense) -8f else 8f, mid + (i % 11 - 5) * 2f, 0.3f)
+        }
+    }
+}
+
+/** The team that got the call lets everyone know about it. Offside gets the full production. */
+internal fun PlaySim.penaltyShow() {
+    taunter?.let { t ->
+        t.wantX = 0f
+        t.wantY = 0f
+        t.celebrating = true
+    }
+    val f = flag ?: return
+    val jumped = f.foul == Foul.OFFSIDE || f.foul == Foul.NEUTRAL_ZONE
+    if (overTime < if (jumped) 0.5f else PlaySim.ANNOUNCE_AT) return
+    actors.forEachIndexed { i, a ->
+        // Not every flag is worth a party.
+        if (a.offense == f.byOffense || !a.upright || !jumped && (f.number + i) % 4 != 0) return@forEachIndexed
+        a.celebrating = true
+        if (jumped && i % 2 == 0) {
+            // Victory laps.
+            a.wantX = kotlin.math.cos(overTime * 5f + i) * 5f
+            a.wantY = sin(overTime * 5f + i) * 5f
+        } else {
+            a.wantX = 0f
+            a.wantY = 0f
         }
     }
 }

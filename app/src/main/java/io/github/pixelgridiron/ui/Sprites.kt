@@ -14,6 +14,9 @@ val HOME = Team("COMETS", "COM", 0xFFD39B3A.toInt(), 0xFF8A5A24.toInt(),
 val AWAY = Team("BADGERS", "BAD", 0xFFD2DAE3.toInt(), 0xFF93A0B0.toInt(),
     0xFFC4483F.toInt(), 0xFF8F2F3D.toInt(), 0xFF443A50.toInt())
 
+val REF = Team("REFEREES", "REF", 0xFF1D1922.toInt(), 0xFF1D1922.toInt(),
+    0xFFF4F1E8.toInt(), 0xFF1D1922.toInt(), 0xFFF4F1E8.toInt())
+
 /** first = frame index in res/drawable-nodpi/players.png, count = animation frames. */
 enum class Pose(val first: Int, val count: Int = 1) {
     STAND(0), CROUCH(1), STAND_BALL(2), RUN(3, 6), RUN_BALL(9, 6), AIM(15), THROW(16),

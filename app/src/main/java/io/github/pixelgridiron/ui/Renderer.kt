@@ -6,6 +6,8 @@ import android.graphics.Paint
 import io.github.pixelgridiron.engine.Act
 import io.github.pixelgridiron.engine.Actor
 import io.github.pixelgridiron.engine.FIELD_WIDTH
+import io.github.pixelgridiron.engine.Health
+import io.github.pixelgridiron.engine.Flag
 import io.github.pixelgridiron.engine.Kick
 import io.github.pixelgridiron.engine.Match
 import io.github.pixelgridiron.engine.Phase
@@ -18,6 +20,9 @@ const val CREAM = 0xFFF4F1E8.toInt()
 const val GOLD = 0xFFF3D27A.toInt()
 const val NAVY = 0xFF2C3E6B.toInt()
 const val GREY = 0xFF93A0B0.toInt()
+const val RED = 0xFFC4483F.toInt()
+const val GREEN = 0xFF5BD15B.toInt()
+const val FLAG_YELLOW = 0xFFFFE135.toInt()
 
 /** Draws into a low resolution canvas that is later scaled up with hard pixel edges. */
 class Renderer {
@@ -124,6 +129,8 @@ class Renderer {
         val beat = time * 7f + System.identityHashCode(a) % 17
         val cheer = a.celebrating && !moving && sin(beat) > -0.2f
         val pose = when {
+            // Writhing on the turf.
+            a.hurt -> if (sin(time * 5f) > 0f) Pose.DOWN else Pose.DIVE
             a.act == Act.DIVE -> Pose.DIVE
             a.act == Act.DOWN -> if (hasBall) Pose.DOWN_BALL else if (a.pancaked || a.offense) Pose.DOWN else Pose.DIVE
             a.throwPose > 0f -> Pose.THROW
@@ -142,6 +149,43 @@ class Renderer {
         fill(c, x - 4, y - 1, 9, 2, 0x50000000)
         c.drawBitmap(Sprites.get(team, pose, a.face > 0, (a.stride * 2.6f).toInt()),
             (x - Sprites.ANCHOR_X).toFloat(), (y - Sprites.ANCHOR_Y - lift).toFloat(), sprites)
+    }
+
+    /** Red: hurt. Yellow: back but limited. Green: toughed it out. */
+    fun cross(c: Canvas, x: Int, y: Int, health: Health) {
+        val color = when (health) {
+            Health.OUT -> RED
+            Health.LIMITED -> FLAG_YELLOW
+            Health.BACK -> GREEN
+            Health.FINE -> return
+        }
+        fill(c, x - 2, y - 4, 5, 9, OUTLINE)
+        fill(c, x - 4, y - 2, 9, 5, OUTLINE)
+        fill(c, x - 1, y - 3, 3, 7, color)
+        fill(c, x - 3, y - 1, 7, 3, color)
+    }
+
+    /** Hurt players watch from the sideline, and crosses mark anyone who has been hurt. */
+    private fun injuries(c: Canvas, sim: PlaySim, offense: Team, defense: Team, camera: Float) {
+        var benched = 0
+        for (slot in sim.actors.indices) {
+            // The man lying on the field isn't on the bench yet.
+            if (sim.rosters.health(slot) != Health.OUT || sim.injury?.slot == slot) continue
+            val x = sx(sim.los - 4f - benched++ * 3f, camera)
+            val y = screenY(0f) - 1
+            c.drawBitmap(Sprites.get(if (slot < 11) offense else defense, Pose.STAND, slot < 11),
+                (x - Sprites.ANCHOR_X).toFloat(), (y - Sprites.ANCHOR_Y).toFloat(), sprites)
+            cross(c, x, y - 24, Health.OUT)
+        }
+        for (a in sim.actors) {
+            val health = when {
+                a.hurt -> Health.OUT
+                // A substitute is healthy.
+                sim.rosters.health(a.slot) == Health.OUT || sim.injury?.slot == a.slot -> Health.FINE
+                else -> sim.rosters.health(a.slot)
+            }
+            cross(c, sx(a.x, camera), screenY(a.y) - if (a.hurt) 18 else 26, health)
+        }
     }
 
     private fun ring(c: Canvas, x: Int, y: Int, color: Int) {
@@ -174,6 +218,9 @@ class Renderer {
 
         for (a in sim.actors.sortedBy { it.y }) sprite(c, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
 
+        injuries(c, sim, offense, defense, camera)
+        sim.flag?.let { flag(c, it, sim.flagAge, camera) }
+
         if (aim != null && sim.isBackward(aim.first)) {
             PixelFont.centered(c, paint, "SCRAMBLE", sx(sim.qb.x, camera), screenY(sim.qb.y) - 32, GOLD, 1)
         } else if (aim != null) {
@@ -200,6 +247,39 @@ class Renderer {
             val tumbling = sim.ball.tipped && (sim.ball.spin * 2).toInt() % 2 == 1
             val art = if (tumbling) Sprites.ballUpright else Sprites.ball
             c.drawBitmap(art, (x - art.width / 2).toFloat(), (y - lift - art.height / 2).toFloat(), sprites)
+        }
+    }
+
+    /** The yellow flag arcs in from the sideline and stays where it lands. */
+    private fun flag(c: Canvas, f: Flag, age: Float, camera: Float) {
+        val p = (age / 0.6f).coerceAtMost(1f)
+        val x = sx(f.x + (1f - p) * 9f, camera)
+        val y = screenY(f.y + (FIELD_WIDTH - f.y) * (1f - p)) - Math.round(120f * p * (1f - p))
+        fill(c, x - 3, y - 3, 7, 5, OUTLINE)
+        fill(c, x - 2, y - 2, 5, 3, FLAG_YELLOW)
+        fill(c, x + 2, y - 1, 1, 1, CREAM)
+        if (p < 1f) fill(c, x + 3, y - 3, 3, 2, FLAG_YELLOW)
+    }
+
+    /** The referee's explanation, shown a moment after the play. */
+    fun referee(c: Canvas, line1: String, line2: String, line3: String) {
+        val w = 250
+        val left = (width - w) / 2
+        panel(c, left, 74, w, 46, OUTLINE)
+        fill(c, left + 2, 76, w - 4, 2, FLAG_YELLOW)
+        c.drawBitmap(Sprites.get(REF, Pose.AIM, false), (left + 2).toFloat(), 80f, sprites)
+        val mid = width / 2 + 14
+        PixelFont.centered(c, paint, line1, mid, 82, FLAG_YELLOW, if (PixelFont.width(line1, 2) < w - 50) 2 else 1)
+        PixelFont.centered(c, paint, line2, mid, 96, CREAM, 1)
+        PixelFont.centered(c, paint, line3, mid, 108, GOLD, 1)
+    }
+
+    fun confetti(c: Canvas, time: Float) {
+        val colors = intArrayOf(GOLD, CREAM, HOME.jersey, FLAG_YELLOW, RED)
+        for (i in 0..90) {
+            val x = ((i * 67) % width + sin(time * 3f + i) * 8f).toInt()
+            val y = ((time * (40 + i % 7 * 9) + i * 41) % height).toInt()
+            fill(c, x, y, 2, 2 + i % 2, colors[i % colors.size])
         }
     }
 

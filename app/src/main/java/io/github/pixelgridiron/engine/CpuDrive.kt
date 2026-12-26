@@ -45,6 +45,27 @@ object CpuDrive {
             }
 
             match.snap()
+            val foul = pickFoul(match.foulOdds(), rng)
+            val byOffense = when (foul) {
+                Foul.FALSE_START, Foul.OFF_HOLDING, Foul.OFF_INTERFERENCE, Foul.BLOCK_IN_BACK -> true
+                Foul.TAUNTING -> rng.nextBoolean()
+                else -> false
+            }
+            fun flagAt(x: Float) = foul?.let {
+                Flag(it, byOffense, if (byOffense) 60 + rng.nextInt(30) else 20 + rng.nextInt(80), x, FIELD_WIDTH / 2)
+            }
+            fun announce(result: PlayResult, flag: Flag) {
+                val ruling = match.rule(result, flag)
+                log("FLAG: ${flag.foul.label}, ${if (flag.byOffense) "BADGERS" else "COMETS"} #${flag.number}. " +
+                    if (ruling.accepted) "${ruling.yards} YDS" else "DECLINED")
+            }
+            if (foul != null && foul.preSnap) {
+                val dead = PlayResult(PlayEnd.DEAD, match.los, 0f)
+                val flag = flagAt(match.los)!!
+                announce(dead, flag)
+                match.apply(dead, flag = flag)
+                continue
+            }
             val pass = rng.nextFloat() < if (match.yardsToGo > 6f || trailingLate) 0.75f else 0.45f
             val roll = rng.nextFloat()
             var end = PlayEnd.TACKLED
@@ -83,8 +104,11 @@ object CpuDrive {
             }
             // Hurry-up offense uses less clock.
             val seconds = match.quarterSeconds / if (trailingLate) 24f else 18f
-            match.apply(PlayResult(end, spot.coerceIn(0f, 100f), seconds))
+            val result = PlayResult(end, spot.coerceIn(0f, 100f), seconds)
+            val flag = flagAt((match.los + 8 + rng.nextInt(18)).coerceAtMost(99f))
             log(line)
+            flag?.let { announce(result, it) }
+            match.apply(result, flag = flag)
         }
         if (match.halftimePending) log("END OF THE HALF")
         return events

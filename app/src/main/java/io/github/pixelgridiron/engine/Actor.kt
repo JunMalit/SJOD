@@ -32,6 +32,11 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
     /** Distance run, drives the leg animation. */
     var stride = 0f
     var celebrating = false
+    /** Injured: he stays down. */
+    var hurt = false
+    /** Who he is; set when he lines up. */
+    var slot = 0
+    lateinit var player: Player
 
     // personality
     var power = 1f
@@ -161,7 +166,7 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
             val k = (1f - drag * dt).coerceAtLeast(0f)
             vx *= k
             vy *= k
-            actTime -= dt
+            if (!hurt) actTime -= dt
             if (actTime <= 0f) {
                 if (act == Act.DIVE) { act = Act.DOWN; actTime = 0.6f }
                 else { act = Act.UP; pancaked = false; stun = 0.15f }

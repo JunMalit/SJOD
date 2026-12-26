@@ -12,16 +12,25 @@ import android.view.View
 import io.github.pixelgridiron.engine.Actor
 import io.github.pixelgridiron.engine.CpuDrive
 import io.github.pixelgridiron.engine.Difficulty
+import io.github.pixelgridiron.engine.Flag
+import io.github.pixelgridiron.engine.Foul
+import io.github.pixelgridiron.engine.Health
+import io.github.pixelgridiron.engine.PlayEnd
+import io.github.pixelgridiron.engine.PlayResult
+import io.github.pixelgridiron.engine.foulOdds
 import io.github.pixelgridiron.engine.DriveEvent
 import io.github.pixelgridiron.engine.Kick
 import io.github.pixelgridiron.engine.Match
 import io.github.pixelgridiron.engine.Phase
 import io.github.pixelgridiron.engine.PlaySim
+import io.github.pixelgridiron.engine.Player
+import io.github.pixelgridiron.engine.Rosters
+import io.github.pixelgridiron.engine.Tempo
 import io.github.pixelgridiron.engine.Side
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED }
+private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED, COACH, ROSTER }
 
 private class Button(val x: Int, val y: Int, val w: Int, val h: Int, val label: String, val action: () -> Unit) {
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
@@ -44,7 +53,20 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var match = Match()
     private var sim: PlaySim? = null
     private var bullet = false
-    private var rosterSeed = 0L
+    private var rosters = Rosters(0L)
+    private val prefs = context.getSharedPreferences("sjod", Context.MODE_PRIVATE)
+    /** 0 low, 1 realistic, 2 high. */
+    private var flagLevel = prefs.getInt("flags", 1).coerceIn(0, 2)
+    private var sliding = false
+    /** Where everyone stood when the last play was blown dead, for no huddle. */
+    private var lastSpots: List<Pair<Float, Float>>? = null
+    private var playClock = PLAY_CLOCK
+    private var lineUpTime = 0f
+    private var notice = ""
+    private var noticeTime = 0f
+    private var rosterDefense = false
+    /** The finger that is aiming; a second one can still press buttons. */
+    private var activePointer = 0
     private var kick: Kick? = null
     private var drive: List<DriveEvent> = emptyList()
     private var driveShown = 0
@@ -86,6 +108,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.MENU -> return false
             Screen.HELP, Screen.FINAL -> screen = Screen.MENU
             Screen.PAUSED -> screen = pausedFrom
+            Screen.COACH -> screen = Screen.PLAY
+            Screen.ROSTER -> screen = Screen.COACH
             else -> openPause()
         }
         invalidate()
@@ -129,7 +153,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun newGame() {
         match = Match(quarterMinutes * 60, difficulty)
-        rosterSeed = match.rng.nextLong()
+        match.flagRate = FLAG_RATES[flagLevel]
+        rosters = Rosters(match.rng.nextLong())
+        lastSpots = null
         nextSnap()
     }
 
@@ -152,8 +178,14 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     }
 
     private fun nextSnap() {
-        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng, rosterSeed)
+        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng, rosters, match.foulOdds())
         play.bullet = bullet
+        if (match.tempo == Tempo.NO_HUDDLE && !match.awaitingConversion) lastSpots?.let { play.hustleFrom(it) }
+        lastSpots = null
+        playClock = PLAY_CLOCK
+        lineUpTime = 0f
+        // Tired legs late in the game.
+        play.injuryRisk = if (match.quarter >= 4) 1.25f else 1f
         sim = play
         camera = cameraFor(play)
         timer = 0f
@@ -161,8 +193,20 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     }
 
     private fun endPlay(play: PlaySim) {
-        play.result?.let { match.apply(it) }
+        val conversion = match.awaitingConversion
+        play.result?.let { match.apply(it, clockRan = true, flag = play.flag) }
+        val sameDrive = !conversion && match.possession == Side.PLAYER && !match.awaitingConversion &&
+            !match.halftimePending
+        lastSpots = if (sameDrive) play.actors.map { it.x to it.y } else null
+        val news = if (play.result?.end == PlayEnd.DEAD) emptyList()
+            else rosters.recover(except = play.injury?.slot ?: -1)
         advance()
+        if (news.isNotEmpty()) announce(news.joinToString("  "))
+    }
+
+    private fun announce(text: String) {
+        notice = text
+        noticeTime = 2.5f
     }
 
     private fun startKick() {
@@ -189,9 +233,16 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.PLAY -> {
                 val play = sim ?: return
                 play.update(dt)
+                if (noticeTime > 0f) noticeTime -= dt
+                updateClocks(play, dt)
+                if (sim !== play) return
                 camera += (cameraFor(play) - camera) * (dt * 6f).coerceAtMost(1f)
                 // Let the play wind down; a tap skips ahead.
-                if (play.phase == Phase.OVER && play.overTime > 3.2f) endPlay(play)
+                val wait = if (match.tempo == Tempo.NO_HUDDLE) 2f else 3.2f
+                // Give the referee time to explain.
+                val total = if (play.flag != null) PlaySim.ANNOUNCE_AT + 4f
+                    else if (play.injury != null) 4.5f else wait
+                if (play.phase == Phase.OVER && play.overTime > total) endPlay(play)
             }
             Screen.KICK -> {
                 val k = kick ?: return
@@ -213,6 +264,26 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 }
             }
             else -> {}
+        }
+    }
+
+    private fun updateClocks(play: PlaySim, dt: Float) {
+        when (play.phase) {
+            Phase.PRE_SNAP -> {
+                lineUpTime += dt
+                // A beat before the clock starts to drain, to think about a timeout.
+                if (lineUpTime > 1f) match.preSnapTick(dt, !play.isSet)
+                if (match.awaitingConversion) return
+                playClock -= dt
+                if (playClock <= 0f) {
+                    val late = Flag(Foul.DELAY, true, play.qb.player.number, match.los, 26f)
+                    match.apply(PlayResult(PlayEnd.DEAD, match.los, 0f), clockRan = true, flag = late)
+                    advance()
+                    announce("DELAY OF GAME - 5 YARDS")
+                }
+            }
+            Phase.DROPBACK, Phase.PASS, Phase.CARRY -> if (!match.awaitingConversion) match.liveTick(dt)
+            Phase.OVER -> {}
         }
     }
 
@@ -246,12 +317,13 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 title(c, "SOMEBODY JUMP", 14, 3)
                 title(c, "OFFSIDES, DAMN!", 34, 3)
                 title(c, "${HOME.name} VS ${AWAY.name}", 54, 1, CREAM)
-                button(c, mid, 74, 130, "PLAY GAME", 24) { newGame() }
-                button(c, mid, 104, 130, "QUARTER: $quarterMinutes MIN") { quarterMinutes = quarterMinutes % 3 + 1 }
-                button(c, mid, 126, 130, "CPU: ${difficulty.name}") {
+                button(c, mid, 66, 130, "PLAY GAME", 24) { newGame() }
+                button(c, mid, 94, 130, "QUARTER: $quarterMinutes MIN") { quarterMinutes = quarterMinutes % 3 + 1 }
+                button(c, mid, 114, 130, "CPU: ${difficulty.name}") {
                     difficulty = Difficulty.values()[(difficulty.ordinal + 1) % Difficulty.values().size]
                 }
-                button(c, mid, 148, 130, "HOW TO PLAY") { screen = Screen.HELP }
+                drawSlider(c, 135)
+                button(c, mid, 167, 130, "HOW TO PLAY") { screen = Screen.HELP }
             }
             Screen.HELP -> {
                 renderer.fill(c, 0, 0, renderer.width, 200, NAVY)
@@ -263,8 +335,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                     "RUNNING: SWIPE UP OR DOWN TO JUKE.",
                     "SWIPE FORWARD TO DIVE, BACK TO STIFF ARM.",
                     "KICKS: TAP FOR AIM, TAP FOR POWER.",
-                    "TAP LEFT SIDE: LOB OR BULLET. PA FAKES A RUN.").forEachIndexed { i, line ->
-                    title(c, line, 34 + i * 16, 1, CREAM)
+                    "LOB/BULLET BUTTON WORKS MID PLAY. PA FAKES A RUN.",
+                    "COACH: TIMEOUTS, TEMPO AND ROSTER.").forEachIndexed { i, line ->
+                    title(c, line, 30 + i * 15, 1, CREAM)
                 }
                 button(c, mid, 172, 80, "BACK") { screen = Screen.MENU }
             }
@@ -288,7 +361,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 title(c, "${HOME.name} ${match.playerScore} - ${match.cpuScore} ${AWAY.name}", 90, 2, CREAM)
                 button(c, mid, 130, 110, "SECOND HALF", 24) {
                     match.halftimePending = false
+                    val news = rosters.recover(8)
                     advance()
+                    if (news.isNotEmpty()) announce(news.joinToString("  "))
                 }
             }
             Screen.FINAL -> {
@@ -299,6 +374,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, mid, 122, 110, "PLAY AGAIN", 24) { newGame() }
                 button(c, mid, 154, 110, "MAIN MENU", 24) { screen = Screen.MENU }
             }
+            Screen.COACH -> drawCoach(c)
+            Screen.ROSTER -> drawRoster(c)
             Screen.PAUSED -> {
                 drawScreen(c, pausedFrom)
                 buttons.clear()
@@ -324,23 +401,143 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         renderer.play(c, play, HOME, AWAY, camera, aim, clock)
         renderer.scoreboard(c, match, right = if (conversion) "2 PT TRY" else match.downText())
         pauseButton(c)
+        val right = renderer.width - 38
         if (play.phase == Phase.PRE_SNAP) {
             renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
-            title(c, "TAP RB TO RUN - DRAG QB TO PASS", 35, 1, GOLD)
-            button(c, 38, 176, 66, "AUDIBLE") { play.newRoutes() }
-            button(c, 108, 176, 66, if (play.playAction) "PA: ON" else "PA: OFF") { play.playAction = !play.playAction }
-            title(c, play.formation, 165, 1, CREAM)
-            if (match.down == 4 && !conversion) {
-                button(c, renderer.width - 38, 176, 66, "PUNT") { match.punt(); advance() }
+            val hint = if (play.isSet) "TAP RB TO RUN - DRAG QB TO PASS" else "NO HUDDLE - GET SET!"
+            title(c, hint, 35, 1, GOLD)
+            if (!conversion) {
+                val seconds = kotlin.math.ceil(playClock).toInt()
+                renderer.panel(c, 3, 17, 30, 14, OUTLINE)
+                title2(c, seconds.toString(), 18, 19, if (seconds <= 5) RED else CREAM)
             }
-            if (!conversion && match.fieldGoalDistance() <= 60) {
-                button(c, renderer.width - 110, 176, 66, "FIELD GOAL") { startKick() }
+            if (play.isSet) {
+                button(c, 38, 176, 66, "AUDIBLE") { play.newRoutes() }
+                button(c, 108, 176, 66, if (play.playAction) "PA: ON" else "PA: OFF") { play.playAction = !play.playAction }
+                title(c, play.formation, 165, 1, CREAM)
+                if (match.down == 4 && !conversion) {
+                    button(c, right, 176, 66, "PUNT") { match.punt(); advance() }
+                }
+                if (!conversion && match.fieldGoalDistance() <= 60) {
+                    button(c, right - 72, 176, 66, "FIELD GOAL") { startKick() }
+                }
+            }
+            button(c, right, 155, 66, "COACH") { screen = Screen.COACH }
+        }
+        if ((play.phase == Phase.PRE_SNAP || play.phase == Phase.DROPBACK) && !play.isRunPlay)
+            button(c, 38, 155, 66, if (bullet) "BULLET" else "LOB") { switchThrow(play) }
+        if (play.phase == Phase.OVER) {
+            title(c, play.message, 52, 3)
+            if (play.overTime > 0.3f) button(c, right, 155, 66, "COACH") { screen = Screen.COACH }
+        } else if (play.flashTime > 0f) title(c, play.flash, 47, 1, CREAM)
+        if (noticeTime > 0f) title(c, notice, 84, 2, CREAM)
+        drawFlag(c, play)
+        play.injury?.let { hurt ->
+            if (play.phase == Phase.OVER && play.overTime > 0.8f) {
+                renderer.panel(c, renderer.width / 2 - 125, 139, 250, 13, OUTLINE)
+                renderer.cross(c, renderer.width / 2 - 116, 145, Health.OUT)
+                title(c, "INJURY: #${hurt.number} ${hurt.role.name} - EST. RETURN: ${hurt.estimate}", 143, 1, CREAM)
             }
         }
-        if (play.phase == Phase.PRE_SNAP || play.phase == Phase.DROPBACK)
-            PixelFont.centered(c, renderer.paint, if (bullet) "BULLET" else "LOB", 38, 164, if (bullet) GOLD else CREAM, 1)
-        if (play.phase == Phase.OVER) title(c, play.message, 60, 3)
-        else if (play.flashTime > 0f) title(c, play.flash, 34, 1, CREAM)
+    }
+
+    private fun drawFlag(c: Canvas, play: PlaySim) {
+        val flag = play.flag ?: return
+        val over = play.phase == Phase.OVER
+        val jumped = flag.foul == Foul.OFFSIDE || flag.foul == Foul.NEUTRAL_ZONE
+        if (over && jumped && !flag.byOffense && play.overTime > 0.4f) {
+            renderer.confetti(c, play.overTime)
+            val color = if ((play.overTime * 6).toInt() % 2 == 0) GOLD else CREAM
+            title(c, "SOMEBODY JUMPED OFFSIDES!!", 124, 2, color)
+        }
+        val result = play.result
+        if (!play.announced || result == null) {
+            renderer.panel(c, 36, 17, 34, 14, FLAG_YELLOW)
+            PixelFont.draw(c, renderer.paint, "FLAG", 39, 19, OUTLINE, 2)
+            return
+        }
+        val ruling = match.rule(result, flag)
+        val team = if (flag.byOffense) HOME.name else AWAY.name
+        renderer.referee(c, flag.foul.label, "$team  #${flag.number}", ruling.summary)
+    }
+
+    private fun drawSlider(c: Canvas, y: Int) {
+        val mid = renderer.width / 2
+        renderer.panel(c, mid - 65, y, 130, 27)
+        PixelFont.centered(c, renderer.paint, "FLAGS: ${FLAG_NAMES[flagLevel]}", mid, y + 4, CREAM, 1)
+        renderer.fill(c, mid - 46, y + 17, 92, 3, OUTLINE)
+        for (i in 0..2) renderer.fill(c, mid - 46 + i * 46 - 1, y + 14, 3, 9, GREY)
+        renderer.fill(c, mid - 46 + flagLevel * 46 - 4, y + 13, 9, 11, OUTLINE)
+        renderer.fill(c, mid - 46 + flagLevel * 46 - 3, y + 14, 7, 9, FLAG_YELLOW)
+    }
+
+    private fun slide(x: Float) {
+        flagLevel = Math.round((x - (renderer.width / 2 - 46)) / 46f).coerceIn(0, 2)
+        prefs.edit().putInt("flags", flagLevel).apply()
+    }
+
+    private fun title2(c: Canvas, text: String, cx: Int, y: Int, color: Int) =
+        PixelFont.centered(c, renderer.paint, text, cx, y, color, 2)
+
+    private fun drawCoach(c: Canvas) {
+        val play = sim ?: return
+        val mid = renderer.width / 2
+        renderer.fill(c, 0, 0, renderer.width, 200, NAVY)
+        renderer.scoreboard(c, match, right = if (match.awaitingConversion) "2 PT TRY" else match.downText())
+        title(c, "COACH", 22, 3)
+        val pending = if (play.phase == Phase.OVER) play.result else null
+        val canCall = play.flag == null && match.canTimeout(pending)
+        val timeout = if (canCall) "TIMEOUT (${match.timeouts} LEFT)"
+            else if (match.timeouts == 0) "NO TIMEOUTS LEFT" else "TIMEOUTS: ${match.timeouts} - CLOCK STOPPED"
+        button(c, mid, 46, 170, timeout, 22) {
+            if (canCall && match.callTimeout(pending)) {
+                announce("TIMEOUT!")
+                playClock = PLAY_CLOCK
+                screen = Screen.PLAY
+            }
+        }
+        button(c, mid, 72, 170, "TEMPO: ${match.tempo.label}", 22) {
+            match.tempo = Tempo.values()[(match.tempo.ordinal + 1) % Tempo.values().size]
+        }
+        title(c, when (match.tempo) {
+            Tempo.STANDARD -> "A LITTLE CLOCK COMES OFF BETWEEN PLAYS"
+            Tempo.CHEW -> "A LOT OF CLOCK COMES OFF BETWEEN PLAYS"
+            Tempo.NO_HUDDLE -> "SPRINT TO THE LINE AND SNAP WHEN SET"
+        }, 97, 1, GREY)
+        button(c, mid, 106, 170, "PLAYBOOK - COMING SOON", 22) {}
+        button(c, mid, 132, 170, "VIEW ROSTER", 22) { screen = Screen.ROSTER }
+        button(c, mid, 168, 110, "BACK TO FIELD", 22) { screen = Screen.PLAY }
+    }
+
+    private fun drawRoster(c: Canvas) {
+        val w = renderer.width
+        renderer.fill(c, 0, 0, w, 200, NAVY)
+        title(c, if (rosterDefense) "${AWAY.name} DEFENSE" else "${HOME.name} OFFENSE", 4, 2)
+        val left = (w - 290) / 2
+        val slots = if (rosterDefense) 11..21 else 0..10
+        // Starters, with the man filling in under anyone who is out.
+        val lines = slots.flatMap { slot ->
+            val health = rosters.health(slot)
+            val starter = if (health == Health.OUT) rosters.starter(slot) else rosters.inSlot(slot)
+            val first = Triple(starter, health, false)
+            if (health == Health.OUT) listOf(first, Triple(rosters.inSlot(slot), Health.FINE, true)) else listOf(first)
+        }
+        val step = minOf(13, 152 / lines.size)
+        lines.forEachIndexed { i, (p, health, sub) ->
+            val y = 21 + i * step
+            val color = if (health == Health.OUT) GREY else if (sub) GOLD else CREAM
+            fun text(s: String, x: Int) = PixelFont.draw(c, renderer.paint, s, left + x, y, color, 1)
+            text("#${p.number}", if (sub) 6 else 0)
+            text(p.role.name, 30)
+            text("OVR ${p.overall}", 46)
+            if (health == Health.OUT) text("INJURED - OUT", 98)
+            else p.keyStats().forEachIndexed { n, (name, value) -> text("$name $value", 98 + n * 48) }
+            renderer.cross(c, left - 8, y + 2, health)
+        }
+        button(c, w / 2 - 66, 176, 120, if (rosterDefense) "OUR OFFENSE" else "THEIR DEFENSE") {
+            rosterDefense = !rosterDefense
+        }
+        button(c, w / 2 + 66, 176, 120, "BACK") { screen = Screen.COACH }
     }
 
     private fun drawCpu(c: Canvas) {
@@ -379,7 +576,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun onPress() {
         val play = sim ?: return
-        if (play.phase == Phase.OVER && play.overTime > 0.9f) {
+        val skipAfter = if (play.flag != null) PlaySim.ANNOUNCE_AT + 1f
+            else if (play.injury != null) 1.6f else 0.9f
+        if (play.phase == Phase.OVER && play.overTime > skipAfter) {
             endPlay(play)
             touching = false
             return
@@ -389,45 +588,72 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         grabbedQb = qb < 30f && qb <= distanceTo(play.runningBack, downX, downY)
     }
 
-    /** A tap on open grass on the left of the screen switches between lob and bullet. */
-    private fun toggleThrow(play: PlaySim) {
-        if (downX > renderer.width * 0.4f || downY < 45f) return
+    private fun switchThrow(play: PlaySim) {
         bullet = !bullet
         play.bullet = bullet
     }
 
+    private fun snapBall(play: PlaySim, run: Boolean) {
+        if (!play.isSet) return
+        match.snap()
+        if (run) play.runPlay() else play.snap()
+    }
+
+    /** A tap on open grass on the left of the screen switches between lob and bullet. */
+    private fun toggleThrow(play: PlaySim) {
+        if (downX > renderer.width * 0.4f || downY < 45f) return
+        switchThrow(play)
+    }
+
+    private fun press(x: Float, y: Float): Boolean {
+        val hit = buttons.lastOrNull { it.contains(x, y) } ?: return false
+        buttons.clear()
+        hit.action()
+        invalidate()
+        return true
+    }
+
+    private fun bufferX(event: MotionEvent, i: Int) = (event.getX(i) - target.left) / scale
+    private fun bufferY(event: MotionEvent, i: Int) = (event.getY(i) - target.top) / scale
+
+    private fun lift(x: Float, y: Float) {
+        dragX = x; dragY = y
+        if (screen == Screen.PLAY) onRelease()
+        touching = false
+        aiming = false
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = (event.x - target.left) / scale
-        val y = (event.y - target.top) / scale
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val hit = buttons.lastOrNull { it.contains(x, y) }
-                if (hit != null) {
-                    hit.action()
-                    buttons.clear()
-                    touching = false
-                    invalidate()
-                    return true
-                }
+                val x = bufferX(event, 0)
+                val y = bufferY(event, 0)
+                if (press(x, y)) { touching = false; return true }
+                activePointer = event.getPointerId(0)
                 touching = true
                 gestureUsed = false
                 aiming = false
                 grabbedQb = false
                 downX = x; downY = y; dragX = x; dragY = y
+                sliding = screen == Screen.MENU && y in 135f..165f && abs(x - renderer.width / 2) < 65
+                if (sliding) slide(x)
                 if (screen == Screen.KICK) kick?.tap()
                 if (screen == Screen.PLAY) onPress()
             }
+            // A second finger works the buttons while the first one is aiming.
+            MotionEvent.ACTION_POINTER_DOWN -> press(bufferX(event, event.actionIndex), bufferY(event, event.actionIndex))
             MotionEvent.ACTION_MOVE -> if (touching) {
-                dragX = x; dragY = y
-                if (screen == Screen.PLAY) onDrag()
+                if (sliding) slide(bufferX(event, 0))
+                val i = event.findPointerIndex(activePointer)
+                if (i >= 0) {
+                    dragX = bufferX(event, i); dragY = bufferY(event, i)
+                    if (screen == Screen.PLAY) onDrag()
+                }
             }
-            MotionEvent.ACTION_UP -> if (touching) {
-                dragX = x; dragY = y
-                if (screen == Screen.PLAY) onRelease()
-                touching = false
-                aiming = false
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                if (touching && event.getPointerId(event.actionIndex) == activePointer)
+                    lift(bufferX(event, event.actionIndex), bufferY(event, event.actionIndex))
             MotionEvent.ACTION_CANCEL -> { touching = false; aiming = false }
         }
         return true
@@ -439,9 +665,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val dy = dragY - downY
         when (play.phase) {
             // Pulling the quarterback snaps the ball and starts aiming in one motion.
-            Phase.PRE_SNAP -> if (grabbedQb && hypot(dx, dy) > 8) {
-                match.snap()
-                play.snap()
+            Phase.PRE_SNAP -> if (grabbedQb && play.isSet && hypot(dx, dy) > 8) {
+                snapBall(play, run = false)
                 aiming = true
             }
             Phase.DROPBACK -> if (!gestureUsed && !play.isRunPlay && hypot(dx, dy) > 8 && !play.pastLine()) aiming = true
@@ -462,8 +687,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val tap = hypot(dragX - downX, dragY - downY) < 8
         when (play.phase) {
             Phase.PRE_SNAP -> if (tap && distanceTo(play.runningBack, downX, downY) < 22 && !grabbedQb) {
-                match.snap()
-                play.runPlay()
+                snapBall(play, run = true)
             } else if (tap) toggleThrow(play)
             Phase.DROPBACK -> when {
                 tap -> if (distanceTo(play.runningBack, downX, downY) < 22) play.handOff() else toggleThrow(play)
@@ -478,6 +702,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private companion object {
         const val STEP = 1f / 60f
+        const val PLAY_CLOCK = 30f
+        /** Multipliers on the NFL rate: high is lively but doesn't decide games. */
+        val FLAG_RATES = floatArrayOf(0.4f, 1f, 2.5f)
+        val FLAG_NAMES = arrayOf("LOW", "REALISTIC", "HIGH")
         /** Yards of throw per buffer pixel of drag. */
         const val AIM_GAIN_X = 0.5f
         const val AIM_GAIN_Y = 0.4f
