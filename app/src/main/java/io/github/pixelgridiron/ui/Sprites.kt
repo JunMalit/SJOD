@@ -34,7 +34,20 @@ object Sprites {
     const val ANCHOR_Y = 25
 
     private lateinit var atlas: Bitmap
-    private val cache = HashMap<Triple<Team, Int, Boolean>, Bitmap>()
+    private data class Key(val team: Team, val frame: Int, val mirrored: Boolean, val skin: Int, val cleat: Int)
+    private val cache = HashMap<Key, Bitmap>()
+
+    /** Skin and its shadow. */
+    private val SKINS = intArrayOf(
+        0xFFF1C7A5.toInt(), 0xFFB98670.toInt(), 0xFFE0AC85.toInt(), 0xFFA8745A.toInt(),
+        0xFFC98A6B.toInt(), 0xFF8A5A45.toInt(), 0xFFA56D4B.toInt(), 0xFF744832.toInt(),
+        0xFF83533A.toInt(), 0xFF573526.toInt(), 0xFF5E3A2A.toInt(), 0xFF3D251B.toInt(),
+    )
+    /** Black, white, red, gold, volt and ice. */
+    private val CLEATS = intArrayOf(
+        0xFF1D1922.toInt(), 0xFFF4F1E8.toInt(), 0xFFE0453A.toInt(),
+        0xFFF0B63C.toInt(), 0xFFB6F23C.toInt(), 0xFF5FD8F2.toInt(),
+    )
 
     fun load(res: Resources) {
         atlas = BitmapFactory.decodeResource(res, R.drawable.players,
@@ -45,9 +58,9 @@ object Sprites {
     private fun darken(c: Int) = (c and 0xFEFEFE ushr 1) or 0xFF000000.toInt()
 
     /** Sprites face right; mirrored = true faces left. */
-    fun get(team: Team, pose: Pose, mirrored: Boolean, step: Int = 0): Bitmap {
+    fun get(team: Team, pose: Pose, mirrored: Boolean, step: Int = 0, skin: Int = 2, cleat: Int = 0): Bitmap {
         val frame = pose.first + step % pose.count
-        return cache.getOrPut(Triple(team, frame, mirrored)) {
+        return cache.getOrPut(Key(team, frame, mirrored, skin, cleat)) {
             val pixels = IntArray(CELL * CELL)
             atlas.getPixels(pixels, 0, CELL, frame * CELL, 0, CELL, CELL)
             val out = IntArray(CELL * CELL)
@@ -62,9 +75,9 @@ object Sprites {
                     0xFF007F00.toInt(), 0xFF008000.toInt() -> team.jerseyShade
                     0xFFFF00FF.toInt() -> team.pants
                     0xFF800080.toInt() -> darken(team.pants)
-                    0xFF0000FF.toInt() -> 0xFFC98A6B.toInt()
-                    0xFF000080.toInt() -> 0xFF8A5A45.toInt()
-                    0xFFFFFF00.toInt() -> 0xFF1D1922.toInt()
+                    0xFF0000FF.toInt() -> SKINS[skin * 2]
+                    0xFF000080.toInt() -> SKINS[skin * 2 + 1]
+                    0xFFFFFF00.toInt() -> CLEATS[cleat]
                     else -> pixels[i]
                 }
             }

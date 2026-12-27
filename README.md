@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.8: one full game, you vs the CPU
+## Version 0.11: one full game, you vs the CPU
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
@@ -15,12 +15,14 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 | Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
 | Scramble | Release a throw aimed backwards |
 | New routes and formation | AUDIBLE button |
-| Lob / bullet pass | LOB/BULLET button (works mid play) or tap the left side |
+| Lob / bullet pass | Tap open grass (a second finger works while aiming); the arc shows which |
 | Timeout, tempo, roster | COACH button, before the snap or after the whistle |
 | Play action | PA button before the snap |
 | Skip the celebration | Tap after the whistle |
 | Juke | Swipe up or down while running |
 | Dive / stiff arm | Swipe forward / back while running |
+| Skill stick | Flick up or down to spin, ahead to truck, back to hurdle |
+| Stiff arm / lateral | Tap the stick / hold it |
 | Kick | Tap to lock aim, tap to lock power |
 
 ## Build
@@ -36,6 +38,8 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/BallPlay.kt` - catches, tips, interceptions
 - `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics
 - `engine/Roster.kt` - players, ratings and backups
+- `engine/Abilities.kt` - superstar abilities and Zone objectives
+- `engine/SkillMoves.kt` - spin, truck, hurdle, stiff arm and lateral
 - `engine/Penalty.kt`, `engine/Fouls.kt` - flag odds and how players commit fouls
 - `engine/Injury.kt` - who gets hurt and when
 - `engine/CpuDrive.kt` - simulated CPU possessions

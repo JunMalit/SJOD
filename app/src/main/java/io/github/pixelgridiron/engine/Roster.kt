@@ -17,7 +17,24 @@ class Player(
     val tak: Int,
     /** 0 is the starter, 1 the first man off the bench. */
     val depth: Int = 0,
+    /** Inches. Matters when two men go up for the same ball. */
+    val height: Int = 73,
+    /** Indexes into the sprite palettes, so no two men look quite alike. */
+    val skin: Int = 0,
+    val cleat: Int = 0,
 ) {
+    val tier: Tier get() = when {
+        overall >= XFACTOR_AT -> Tier.XFACTOR
+        overall >= STAR_AT -> Tier.STAR
+        else -> Tier.NORMAL
+    }
+    /** Stars and X factors at skill positions have one. */
+    var ability: Ability? = null
+    /** X factors only. */
+    var zone: Zone? = null
+    /** 0 normal, 1 star, 2 X factor. */
+    val stars: Int get() = tier.ordinal
+
     /** The four numbers that matter for his position. */
     fun keyStats(): List<Pair<String, Int>> = when (role) {
         Role.QB -> listOf("SPD" to spd, "THP" to str, "ACC" to tec, "AWR" to awr)
@@ -33,10 +50,17 @@ class Player(
     val overall: Int get() = keyStats().map { it.second }.average().roundToInt()
 
     companion object {
+        const val STAR_AT = 83
+        const val XFACTOR_AT = 90
+        const val SKIN_TONES = 6
+        const val CLEAT_COLORS = 6
         /** A rating as the 0..1 number the simulation works with. */
         fun unit(rating: Int) = ((rating - 50) / 49f).coerceIn(0f, 1f)
     }
 }
+
+/** How good a man is, shown by the style of his number. */
+enum class Tier { NORMAL, STAR, XFACTOR }
 
 /** Shown as a cross over a player's head: red, yellow and green. */
 enum class Health { FINE, OUT, LIMITED, BACK }
@@ -55,7 +79,7 @@ class Rosters(seed: Long) {
     init {
         val rng = Random(seed)
         val used = HashSet<Pair<Boolean, Int>>()
-        fun make(role: Role, offense: Boolean, depth: Int, like: Player?): Player {
+        fun make(role: Role, offense: Boolean, depth: Int, like: Player?, elite: Tier = Tier.NORMAL): Player {
             val range = when (role) {
                 Role.QB -> 1..19
                 Role.RB -> 20..39
@@ -76,12 +100,30 @@ class Rosters(seed: Long) {
                 rng.nextFloat() < 0.1f -> 18 + rng.nextInt(10)
                 else -> 4 + rng.nextInt(10)
             }
-            fun r(base: Int?) = if (base == null) 50 + (rng.nextInt(50) + rng.nextInt(50)) / 2
-                else (base - drop - rng.nextInt(3)).coerceIn(50, 99)
-            return Player(n, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
-                r(like?.hnd), r(like?.tec), r(like?.tak), depth)
+            fun r(base: Int?) = if (base != null) (base - drop - rng.nextInt(3)).coerceIn(50, 99)
+                else when (elite) {
+                    Tier.NORMAL -> 55 + (rng.nextInt(26) + rng.nextInt(28)) / 2
+                    Tier.STAR -> 84 + rng.nextInt(6)
+                    Tier.XFACTOR -> 91 + rng.nextInt(8)
+                }
+            val height = like?.let { it.height + rng.nextInt(3) - 1 } ?: heights(role).random(rng)
+            val p = Player(n, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
+                r(like?.hnd), r(like?.tec), r(like?.tak), depth, height,
+                rng.nextInt(Player.SKIN_TONES), rng.nextInt(Player.CLEAT_COLORS))
+            if (p.tier != Tier.NORMAL) p.ability = like?.ability ?: Ability.pool(role).randomOrNull(rng)
+            if (p.tier == Tier.XFACTOR) p.zone = Zone.pool(role).randomOrNull(rng)
+            return p
         }
-        starters = SLOTS.mapIndexed { i, role -> make(role, i < 11, 0, null) }
+        // Each side gets one or two X factors and a few stars. Everyone else is a regular.
+        val elite = HashMap<Int, Tier>()
+        for (side in listOf(0..10, 11..21)) {
+            // Linemen on offense don't get the spotlight.
+            val spotlight = side.filter { SLOTS[it] != Role.OL }.shuffled(rng)
+            val xCount = 1 + rng.nextInt(2)
+            spotlight.take(xCount).forEach { elite[it] = Tier.XFACTOR }
+            spotlight.drop(xCount).take(3).forEach { elite[it] = Tier.STAR }
+        }
+        starters = SLOTS.mapIndexed { i, role -> make(role, i < 11, 0, null, elite[i] ?: Tier.NORMAL) }
         for (role in Role.values()) {
             val slot = SLOTS.indexOf(role)
             val count = if (role == Role.WR || role == Role.OL || role == Role.DL || role == Role.CB) 2 else 1
@@ -95,6 +137,11 @@ class Rosters(seed: Long) {
     private val toughedOut = BooleanArray(SLOTS.size)
     private val substitute = arrayOfNulls<Player>(SLOTS.size)
     private val lost = HashSet<Player>()
+
+    private val zones = HashMap<Pair<Boolean, Int>, ZoneState>()
+
+    /** The tracker of whoever is in this slot. */
+    fun zoneState(slot: Int): ZoneState = zones.getOrPut((slot < 11) to inSlot(slot).number) { ZoneState() }
 
     fun health(slot: Int) = status[slot]
 
@@ -161,11 +208,25 @@ class Rosters(seed: Long) {
         val b = bench.getValue(p.role).first()
         fun mid(a: Int, c: Int) = (a + c + 1) / 2
         return Player(p.number, p.role, mid(p.spd, b.spd), mid(p.str, b.str), mid(p.agi, b.agi), mid(p.awr, b.awr),
-            mid(p.hnd, b.hnd), mid(p.tec, b.tec), mid(p.tak, b.tak))
+            mid(p.hnd, b.hnd), mid(p.tec, b.tec), mid(p.tak, b.tak), 0, p.height, p.skin, p.cleat).also {
+            if (it.tier != Tier.NORMAL) it.ability = p.ability
+            if (it.tier == Tier.XFACTOR) it.zone = p.zone
+        }
     }
 
     companion object {
         private const val NEVER = 10_000
+        private fun heights(role: Role) = when (role) {
+            Role.QB -> 72..77
+            Role.RB -> 68..73
+            Role.WR -> 69..76
+            Role.TE -> 76..79
+            Role.OL -> 75..79
+            Role.DL -> 74..78
+            Role.LB -> 72..76
+            Role.CB -> 69..74
+            Role.S -> 70..74
+        }
         val SLOTS = listOf(
             Role.QB, Role.RB, Role.WR, Role.WR, Role.WR, Role.TE, Role.OL, Role.OL, Role.OL, Role.OL, Role.OL,
             Role.DL, Role.DL, Role.DL, Role.DL, Role.LB, Role.LB, Role.CB, Role.CB, Role.CB, Role.S, Role.S,

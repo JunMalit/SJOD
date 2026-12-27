@@ -102,7 +102,7 @@ private fun PlaySim.runRoute(r: Actor) {
             sharp = len > 0.1f && (ax * bx + ay * by) / len < 0.55f
         }
         val dist = r.distanceTo(point.first, point.second)
-        val pace = if (sharp && dist < 2.5f) 0.7f + r.agility * 0.15f else 1f
+        val pace = if (sharp && dist < 2.5f && !r.has(Ability.ROUTE_TECH)) 0.7f + r.agility * 0.15f else 1f
         r.runTo(point.first, point.second, pace, ease = false)
         if (dist < if (sharp) 0.9f else 1.6f) r.routeIndex++
         return
@@ -173,7 +173,8 @@ private fun PlaySim.rush(d: Actor, target: Actor) {
 }
 
 /** How late a defender sees what his man is doing: 150 to 300 ms. */
-private fun PlaySim.readLag(d: Actor) = (0.3f - d.awareness * 0.15f) / skill.coerceIn(0.9f, 1.1f)
+private fun PlaySim.readLag(d: Actor) = (0.3f - d.awareness * 0.15f) / skill.coerceIn(0.9f, 1.1f) *
+    (if (d.has(Ability.LOCKDOWN)) 0.7f else 1f) + (if (d.mark?.has(Ability.ROUTE_TECH) == true) 0.07f else 0f)
 
 private fun PlaySim.manCover(d: Actor, m: Actor, dt: Float) {
     if (m.x < los + 1f && m === runningBack) {

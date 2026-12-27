@@ -13,7 +13,10 @@ enum class Act { UP, DIVE, DOWN }
  * One of the 22 players. Brains only say where they *want* to go ([wantX], [wantY]);
  * [step] turns that into motion with limited acceleration, so everyone carries momentum.
  */
-class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, val speed: Float) {
+class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, speed: Float) {
+    var speed = speed
+        private set
+    fun speedBoost(factor: Float) { speed *= factor }
     var vx = 0f
     var vy = 0f
     var wantX = 0f
@@ -37,6 +40,14 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
     /** Who he is; set when he lines up. */
     var slot = 0
     lateinit var player: Player
+    /** The skill move under way, and the seconds left in it. */
+    var move: Move? = null
+    var moveTime = 0f
+    /** Playing in The Zone this snap. */
+    var zoned = false
+
+    fun has(a: Ability) = player.ability == a
+    fun inZone(z: Zone) = zoned && player.zone == z
 
     // personality
     var power = 1f
@@ -134,6 +145,10 @@ class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, va
     }
 
     fun step(dt: Float, accel: Float = this.accel) {
+        if (moveTime > 0f) {
+            moveTime -= dt
+            if (moveTime <= 0f || act != Act.UP) move = null
+        }
         if (stun > 0f) stun -= dt
         if (throwPose > 0f) throwPose -= dt
         if (noBlock > 0f) noBlock -= dt

@@ -26,6 +26,9 @@ class PlaySim(
     odds: Map<Foul, Float> = emptyMap(),
 ) {
     val actors = mutableListOf<Actor>()
+    internal val facts = PlayFacts()
+    /** Tracker changes from this snap. */
+    val news = mutableListOf<ZoneNews>()
     var phase = Phase.PRE_SNAP
         internal set
     lateinit var qb: Actor
@@ -59,7 +62,17 @@ class PlaySim(
     private var jukeDir = 0f
     private var juked = false
     internal var immune = 0f
-    private var moveCooldown = 0f
+    internal var moveCooldown = 0f
+    /** The current move has already had its one tackler. */
+    internal var moveSpent = false
+    internal var moveSide = 1f
+    /** Where a lateral was thrown from, and how long it still has to travel. */
+    var lateralFrom = 0f to 0f
+        internal set
+    var lateralTime = 0f
+        internal set
+    /** False while the joystick has to wait. */
+    val canMove get() = moveCooldown <= 0f
     /** When the ball first left the quarterback's hands or legs became a run; defenses read it. */
     internal var runReadAt = -1f
     /** Sideline position a called run aims for until it crosses the line. */
@@ -129,17 +142,20 @@ class PlaySim(
         val slot = actors.size
         val p = rosters.inSlot(slot)
         fun u(r: Int) = Player.unit(r)
-        val pace = speed * (0.9f + u(p.spd) * 0.2f) * (0.98f + rng.nextFloat() * 0.04f) *
+        // Stars have an extra gear.
+        val pace = speed * (1f + p.stars * 0.02f) * (0.9f + u(p.spd) * 0.2f) * (0.98f + rng.nextFloat() * 0.04f) *
             if (offense) 1f else 0.9f + skill * 0.1f
         val b = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
         b.slot = slot
         b.player = p
+        b.zoned = p.zone != null && rosters.zoneState(slot).active
+        if (b.zoned) b.speedBoost(if (p.zone == Zone.HEAT_SEEKER) 1.08f else 1.03f)
         b.hands = u(p.hnd)
         b.release = u(p.tec)
         b.agility = u(p.agi)
         b.awareness = u(p.awr)
         b.accel = 20f + u(p.agi) * 8f
-        b.power = 0.75f + u(p.str) * 0.5f
+        b.power = (0.75f + u(p.str) * 0.5f) * (1f + p.stars * 0.07f)
         b.reaction = 0.42f - u(p.awr) * 0.24f + rng.nextFloat() * 0.04f
         b.aggression = 0.6f + rng.nextFloat() * 0.8f
         actors.add(b)
@@ -311,7 +327,7 @@ class PlaySim(
         var tx = dx
         var ty = dy
         val d = hypot(tx, ty)
-        val max = if (bullet) MAX_BULLET else MAX_THROW
+        val max = (if (bullet) MAX_BULLET else MAX_THROW) * if (qb.inZone(Zone.BAZOOKA)) 1.25f else 1f
         if (d > max) { tx *= max / d; ty *= max / d }
         return (qb.x + tx) to (qb.y + ty)
     }
@@ -319,7 +335,13 @@ class PlaySim(
     /** A throw aimed behind the passer means "scramble". */
     fun isBackward(tx: Float) = tx < qb.x - 3f
 
-    fun flightPeak(dist: Float) = if (bullet) 0.3f + dist * 0.025f else 1.8f + dist * 0.15f
+    fun flightPeak(dist: Float) = if (bullet) 0.3f + dist * 0.025f else 0.5f + dist * 0.15f + 1.3f * deepness(dist)
+
+    /** 0 for a dump-off, 1 from about 24 yards: short balls don't hang. */
+    private fun deepness(dist: Float) = ((dist - 6f) / 18f).coerceIn(0f, 1f)
+
+    private fun flightTime(dist: Float) = if (bullet) 0.12f + dist / 42f + 0.06f * deepness(dist)
+        else 0.18f + dist / 26f + 0.22f * deepness(dist)
 
     /** True once the passer may no longer throw. */
     fun pastLine() = qb.x > los + 0.2f
@@ -329,7 +351,8 @@ class PlaySim(
         val dist = hypot(tx - qb.x, ty - qb.y)
         if (dist < 3f) return
         // Longer throws are a little less accurate.
-        val wobble = dist * (if (bullet) 0.02f else 0.028f) * (1.5f - Player.unit(qb.player.tec))
+        val wobble = dist * (if (bullet) 0.02f else 0.028f) * (1.5f - Player.unit(qb.player.tec)) * (1f - qb.player.stars * 0.2f) *
+            (if (qb.has(Ability.DEADEYE)) 0.6f else 1f) * (if (qb.inZone(Zone.LASER)) 0.15f else 1f)
         // Anyone running downfield has to find the ball first.
         actors.forEach { it.ballCool = 0f; it.blind = !it.offense && it.vx > 2.5f }
         ball.x = qb.x
@@ -337,9 +360,10 @@ class PlaySim(
         ball.launch(
             tx + (rng.nextFloat() - 0.5f) * wobble * 2,
             ty + (rng.nextFloat() - 0.5f) * wobble * 2,
-            if (bullet) 0.18f + dist / 42f else 0.4f + dist / 26f,
+            flightTime(dist) / if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f,
             flightPeak(dist),
         )
+        facts.thrown = true
         qb.throwPose = 0.4f
         qb.face = 1
         phase = Phase.PASS
@@ -377,13 +401,14 @@ class PlaySim(
         c.diveAt(c.x + 5f, c.y + c.vy * 0.2f, 1.6f)
     }
 
-    fun stiffArm() {
-        if (!userCarrying() || moveCooldown > 0f) return
-        immune = 0.45f
-        moveCooldown = 1.4f
+    fun stiffArm() = skillMove(Move.STIFF_ARM)
+
+    internal fun abandonLane() {
+        lane = null
+        juked = true
     }
 
-    private fun userCarrying() = phase == Phase.CARRY && carrier?.offense == true && carrier?.free == true
+    internal fun userCarrying() = phase == Phase.CARRY && carrier?.offense == true && carrier?.free == true
 
     internal fun giveBall(a: Actor) {
         a.release()
@@ -410,6 +435,7 @@ class PlaySim(
         elapsed += dt
         if (immune > 0f) immune -= dt
         if (moveCooldown > 0f) moveCooldown -= dt
+        if (lateralTime > 0f) lateralTime -= dt
         for (a in actors) { a.wantX = 0f; a.wantY = 0f }
 
         updateHandOff(dt)
@@ -473,6 +499,12 @@ class PlaySim(
             sideways = ((hole - c.y) * 3f).coerceIn(-c.speed, c.speed)
             if (abs(hole - c.y) > 3f) forward *= 0.7f
         }
+        when (c.move) {
+            Move.SPIN -> { forward *= 0.75f; sideways = moveSide * 5f }
+            Move.HURDLE -> forward *= if (c.has(Ability.HURDLER)) 0.9f else 0.55f
+            Move.TRUCK -> forward *= 1.08f
+            else -> {}
+        }
         c.wantX = forward
         c.wantY = sideways
         if (jukeTime > 0f) {
@@ -502,7 +534,7 @@ class PlaySim(
     }
 
     private fun checkTackles(dt: Float) {
-        if (phase != Phase.DROPBACK && phase != Phase.CARRY) return
+        if (phase != Phase.DROPBACK && phase != Phase.CARRY || lateralTime > 0f) return
         val c = carrier ?: qb
         for (d in actors) {
             if (d.offense == c.offense || d.stun > 0f || d.act == Act.DOWN) continue
@@ -513,19 +545,38 @@ class PlaySim(
                 if (dist > 1.1f || rng.nextFloat() > dt * 1.2f) continue
             } else if (dist > if (diving) 1.25f else 0.95f) continue
             if (phase == Phase.CARRY && immune > 0f) { d.knockDown(0.8f); continue }
-            val breakChance = when {
+            var breakChance = when {
                 phase != Phase.CARRY -> 0.06f
                 c.offense -> (if (diving) 0.24f else 0.15f) / skill
                 else -> 0.15f
             } + (if (d.foe != null) 0.35f else 0f) + (if (c === runningBack) 0.05f else 0f) +
-                (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f
+                (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f +
+                c.player.stars * 0.07f - d.player.stars * 0.05f
+            if (phase == Phase.CARRY) {
+                if (c.has(Ability.BULLDOZER) && facts.shaken.isEmpty()) breakChance += 0.3f
+                if (c.has(Ability.LOW_CENTER) && diving) breakChance += 0.18f
+                if (d.has(Ability.BIG_HITTER)) breakChance -= 0.12f
+                if (d.inZone(Zone.HEAT_SEEKER)) breakChance -= 0.3f
+                // One man alone can't stop a freight train.
+                if (c.inZone(Zone.FREIGHT_TRAIN) &&
+                    actors.count { it.offense != c.offense && it.upright && it.distanceTo(c) < 2.2f } <= 1)
+                    breakChance = 0.9f
+            }
+            val move = if (phase == Phase.CARRY && !moveSpent) c.move else null
+            if (move != null) {
+                breakChance = moveOdds(c, d, breakChance)
+                moveSpent = true
+            }
             if (rng.nextFloat() < breakChance) {
-                d.knockDown(0.9f)
+                facts.shaken.add(d)
+                if (move != null) facts.moveWins.add(c)
+                d.knockDown(0.9f, pancake = move == Move.TRUCK)
                 hurt(d, 0.008f)
-                c.vx *= 0.7f
-                c.vy *= 0.7f
+                val keep = if (move != null) 0.88f else 0.7f
+                c.vx *= keep
+                c.vy *= keep
                 immune = 0.25f
-                call("BROKEN TACKLE")
+                call(move?.shout ?: "BROKEN TACKLE")
                 continue
             }
             tackle(c, d)
@@ -534,6 +585,7 @@ class PlaySim(
     }
 
     private fun tackle(c: Actor, d: Actor) {
+        facts.tackler = d
         tackleFouls(c, d)
         val spot = c.x + c.vx * 0.06f
         // Both bodies share the momentum of the hit.
@@ -554,7 +606,7 @@ class PlaySim(
         hurt(d, 0.009f)
         when {
             !c.offense -> finish(PlayEnd.INTERCEPTION, spot, "INTERCEPTED!")
-            rng.nextFloat() < 0.012f -> {
+            rng.nextFloat() < (if (d.has(Ability.BIG_HITTER)) 0.03f else 0.012f) -> {
                 popLoose(c, mx, my)
                 finish(PlayEnd.FUMBLE, spot, "FUMBLE!")
             }
@@ -562,7 +614,7 @@ class PlaySim(
         }
     }
 
-    private fun popLoose(from: Actor, mx: Float, my: Float) {
+    internal fun popLoose(from: Actor, mx: Float, my: Float) {
         carrier = null
         ball.x = from.x
         ball.y = from.y
@@ -594,12 +646,15 @@ class PlaySim(
         message = text
         flashTime = 0f
         result = PlayResult(end, spot, elapsed)
+        // Stats on a flagged play don't count.
+        if (flag == null) resolveZones(end, spot)
     }
 
     companion object {
         const val MAX_THROW = 55f
         const val MAX_BULLET = 34f
         const val ANNOUNCE_AT = 1.8f
+        const val LATERAL_SECONDS = 0.25f
     }
 
     private fun aftermath(dt: Float) {

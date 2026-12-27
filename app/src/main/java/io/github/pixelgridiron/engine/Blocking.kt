@@ -163,9 +163,11 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         val roll = rng.nextFloat()
         val ballNear = c != null && d.distanceTo(c) < 3f
         val shed = ((if (a.role == Role.OL) 0.085f else 0.32f) - edge * 0.08f).coerceIn(0.03f, 0.35f) *
-            skill + if (ballNear) 0.2f else 0f
+            skill * (if (d.has(Ability.EDGE_THREAT)) 1.6f else 1f) + (if (ballNear) 0.2f else 0f) +
+            (if (d.inZone(Zone.UNSTOPPABLE)) 0.3f else 0f)
         when {
-            roll < (0.014f + edge * 0.03f) -> {
+            roll < (0.014f + edge * 0.03f) && !d.inZone(Zone.UNSTOPPABLE) -> {
+                facts.pancaked.add(d)
                 d.knockDown(1.7f, pancake = true)
                 hurt(d, 0.025f)
                 call("PANCAKE!")
