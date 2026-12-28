@@ -1,7 +1,5 @@
 package io.github.pixelgridiron.engine
 
-import kotlin.math.hypot
-
 /**
  * The ball carrier's moves off the joystick. Each one beats at most one tackler,
  * works best in a certain spot, and leaves him on a cooldown.
@@ -58,28 +56,38 @@ internal fun PlaySim.moveOdds(c: Actor, d: Actor, base: Float): Float {
     return if (zoneMove) 0.92f else odds.coerceAtMost(0.9f)
 }
 
-/** Toss it backwards to the closest teammate who is behind the ball. */
-fun PlaySim.lateral() {
-    if (!userCarrying()) return
+/** Pitch it to a teammate the user picked. He has to be behind the ball, and ready for it. */
+fun PlaySim.lateralTo(to: Actor) {
+    if (!userCarrying() || lateralTime > 0f) return
     val c = carrier ?: return
-    val to = actors.filter {
-        it.offense && it !== c && it.role != Role.OL && it.free && it.x < c.x - 0.3f && it.distanceTo(c) < 14f
-    }.minByOrNull { it.distanceTo(c) }
-    if (to == null) {
-        call("NOBODY BACK THERE")
+    if (!to.offense || to === c) return
+    if (to.x > c.x - 0.3f) {
+        call("NOT BEHIND YOU")
         return
     }
-    val pressure = actors.any { !it.offense && it.upright && (it.distanceTo(c) < 1.6f || it.distanceTo(to) < 1.6f) }
-    val risk = 0.025f + hypot(to.x - c.x, to.y - c.y) * 0.004f + (if (pressure) 0.09f else 0f) -
-        (to.hands - 0.5f) * 0.04f
+    val dist = c.distanceTo(to)
+    if (dist > 20f) {
+        call("TOO FAR")
+        return
+    }
+    val pressure = actors.any { !it.offense && it.upright && (it.distanceTo(c) < 1.6f || it.distanceTo(to) < 1.8f) }
+    var risk = 0.04f + dist * 0.007f + (if (pressure) 0.1f else 0f) - (to.hands - 0.5f) * 0.08f
+    // Busy blocking, flat on the ground or still stumbling.
+    if (to.foe != null || !to.free) risk += 0.4f
+    // Running away with his eyes downfield, he isn't expecting it.
+    if (to.vx > 4f && dist > 5f) risk += 0.12f
+    if (to.role == Role.OL) risk += 0.25f
+    if (c.has(Ability.PITCH_PERFECT)) risk *= 0.35f
     lateralFrom = c.x to c.y
     c.move = null
     c.stun = 0.5f
     c.release()
+    val ready = to.upright
     giveBall(to)
     facts.lateraled = true
     abandonLane()
-    if (rng.nextFloat() < risk) {
+    steer = null
+    if (!ready || rng.nextFloat() < risk.coerceIn(0.02f, 0.85f)) {
         popLoose(to, -3f, 0f)
         finish(PlayEnd.FUMBLE, to.x, "FUMBLE!")
     } else {

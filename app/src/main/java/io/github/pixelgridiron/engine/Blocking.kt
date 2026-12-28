@@ -80,7 +80,7 @@ internal fun PlaySim.goBlock(a: Actor, t: Actor, gx: Float, gy: Float) {
     a.runTo(t.x + t.vx * 0.2f + (gx - t.x) / d * off, t.y + t.vy * 0.2f + (gy - t.y) / d * off, 1f, ease = false)
 }
 
-private fun Actor.strength() = power * when (role) {
+private fun Actor.strength() = power * (if (has(Ability.BULL_RUSH)) 1.15f else 1f) * when (role) {
     Role.OL -> 1.15f
     Role.DL -> 1.1f
     Role.TE, Role.LB -> 0.95f

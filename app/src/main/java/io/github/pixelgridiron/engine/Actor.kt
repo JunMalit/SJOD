@@ -13,10 +13,15 @@ enum class Act { UP, DIVE, DOWN }
  * One of the 22 players. Brains only say where they *want* to go ([wantX], [wantY]);
  * [step] turns that into motion with limited acceleration, so everyone carries momentum.
  */
-class Actor(val role: Role, val offense: Boolean, var x: Float, var y: Float, speed: Float) {
+class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, speed: Float) {
     var speed = speed
         private set
     fun speedBoost(factor: Float) { speed *= factor }
+    internal fun setPace(value: Float) { speed = value }
+    /** A package player off the bench: no tracker, can't be the man who gets hurt. */
+    var packaged = false
+    /** How wide a slice of the deep field this man answers for. */
+    var deepWidth = 30f
     var vx = 0f
     var vy = 0f
     var wantX = 0f

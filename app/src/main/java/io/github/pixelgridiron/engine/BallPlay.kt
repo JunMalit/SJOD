@@ -31,8 +31,8 @@ private fun PlaySim.touches() {
         if (it.ballCool > 0f || it.stun > 0f || it.act == Act.DOWN || it === qb && !ball.tipped) return@filter false
         val diving = it.act == Act.DIVE
         val reach = when {
-            diving -> if (!it.offense && it.has(Ability.ACROBAT)) 2.1f else 1.5f
-            it in receivers -> 1.35f
+            diving -> if (!it.offense && it.has(Ability.ACROBAT) || it.offense && it.has(Ability.CIRCUS_CATCH)) 2.1f else 1.5f
+            it in receivers -> if (adjust == Adjust.AGGRESSIVE) 1.55f else 1.35f
             it.offense || it.role == Role.DL -> 0.8f
             else -> 1.05f
         }
@@ -58,17 +58,27 @@ private fun PlaySim.touches() {
 }
 
 private fun PlaySim.receive(a: Actor) {
+    var contested = false
     // Linemen and receivers who haven't turned around let it sail by.
     val looking = ball.tipped || ball.age > a.reaction * 0.5f
     if (a !in receivers || !looking) return
-    if (!ball.tipped && contest(a)) return
+    if (!ball.tipped) {
+        contested = actors.any { !it.offense && it.upright && it.distanceTo(a) < CONTEST }
+        if (contest(a)) return
+    }
     val covered = actors.any { !it.offense && it.upright && it.distanceTo(a) < 1.5f }
     var chance = (if (covered) 0.83f / skill else 0.93f) + (a.hands - 0.5f) * 0.14f + a.player.stars * 0.03f +
         (if (a.has(Ability.SURE_HANDS)) 0.08f else 0f)
     if (bullet) chance -= 0.05f
-    if (a.act == Act.DIVE) chance -= 0.2f
+    if (a.act == Act.DIVE && !a.has(Ability.CIRCUS_CATCH)) chance -= 0.2f
+    chance += when (adjust) {
+        Adjust.AGGRESSIVE -> -0.08f
+        Adjust.RUN_AFTER -> -0.14f
+        Adjust.POSSESSION -> 0.07f
+        null -> 0f
+    }
     if (ball.tipped) chance -= 0.55f
-    if (rng.nextFloat() < chance) catchBall(a)
+    if (rng.nextFloat() < chance) catchBall(a, contested)
     else if (rng.nextFloat() < 0.12f) {
         facts.dropper = a
         ball.deflect(rng)
@@ -83,56 +93,101 @@ private fun PlaySim.receive(a: Actor) {
 }
 
 /** How close a defender has to be to fight for a catch. */
-private const val CONTEST = 2.1f
+private const val CONTEST = 2.6f
+
+/** 0..1: how hard he is closing on the ball as it arrives. */
+private fun PlaySim.momentum(d: Actor): Float {
+    val dx = ball.x - d.x
+    val dy = ball.y - d.y
+    val len = hypot(dx, dy).coerceAtLeast(0.3f)
+    return ((d.vx * dx + d.vy * dy) / len / d.speed).coerceIn(0f, 1f)
+}
+
+/** A perfect ball: on the receiver's numbers with every defender on the wrong side of him. */
+private fun PlaySim.threaded(r: Actor, crowd: List<Actor>): Boolean {
+    val (lx, ly, _) = ball.landing()
+    val miss = r.distanceTo(lx, ly)
+    return miss < 0.85f && crowd.all { it.distanceTo(lx, ly) > miss + 1f }
+}
+
+/** One defender's own chance of getting to the ball. */
+private fun PlaySim.playChance(r: Actor, d: Actor): Float {
+    val close = (1f - d.distanceTo(r) / CONTEST).coerceIn(0f, 1f)
+    val reach = d.player.height - r.player.height
+    var c = 0.16f + close * 0.45f + (Player.unit(d.player.tec) - r.hands) * 0.2f + reach * 0.015f +
+        momentum(d) * 0.12f + d.player.stars * 0.05f
+    // A tight end with a height edge goes up and takes it.
+    if (r.role == Role.TE && reach < 0) c += reach * 0.025f - Player.unit(r.player.agi) * 0.08f
+    if (r.has(Ability.SKY_HOOK) || r.has(Ability.HIGH_POINT)) c *= 0.75f
+    if (d.inZone(Zone.NO_FLY)) c *= 1.7f
+    if (d.blind) c *= 0.45f
+    return (c * skill).coerceIn(0.03f, 0.75f)
+}
 
 /**
- * Every defender around the catch gets a swipe at the ball before the receiver does, and each
- * extra body makes it harder. Returns true if one of them got there.
+ * Every defender around the catch gets a say before the receiver does, and each extra body makes
+ * it much harder: throwing into two or three men is asking for it. Returns true if one got there.
  */
 private fun PlaySim.contest(r: Actor): Boolean {
     val crowd = actors.filter {
-        !it.offense && it.role != Role.DL && it.act != Act.DOWN && it.stun <= 0f && it.ballCool <= 0f &&
-            it.distanceTo(r) < CONTEST && ball.age >= it.reaction && sees(it)
-    }.sortedBy { it.distanceTo(r) }
-    // Double Me: the coverage barely matters.
-    if (crowd.isNotEmpty() && (r.inZone(Zone.DOUBLE_ME) || r.inZone(Zone.MISMATCH))) {
-        crowd.forEach { it.ballCool = 10f }
-        if (rng.nextFloat() < 0.9f) catchBall(r)
-        else {
-            facts.breaker = crowd[0]
-            ball.deflect(rng, swat = true)
-            call("SWATTED!")
-        }
-        return true
+        !it.offense && it.act != Act.DOWN && it.stun <= 0f && it.ballCool <= 0f &&
+            it.distanceTo(r) < CONTEST && ball.age >= it.reaction * 0.6f
     }
-    crowd.forEachIndexed { i, d ->
-        d.ballCool = 10f
-        if (rng.nextFloat() >= swatChance(r, d, i)) return@forEachIndexed
-        val hawk = if (d.has(Ability.BALL_HAWK)) 0.12f else 0f
-        if (!d.blind && rng.nextFloat() < 0.2f + d.player.stars * 0.05f + hawk) intercept(d)
-        else {
+    if (crowd.isEmpty()) return false
+    val needle = threaded(r, crowd)
+    val chances = crowd.map { playChance(r, it) }
+    var miss = 1f
+    for (c in chances) miss *= 1f - c
+    var p = 1f - miss + when (crowd.size) { 1 -> 0f; 2 -> 0.26f; else -> 0.46f }
+    if (needle) p *= if (crowd.size == 1) 0.3f else 0.45f
+    p *= when (r.player.tier) { Tier.NORMAL -> 1f; Tier.STAR -> 0.85f; Tier.XFACTOR -> 0.75f }
+    // Double Me wins one on one, but even he can't beat a whole secondary.
+    if (r.inZone(Zone.DOUBLE_ME) || r.inZone(Zone.MISMATCH))
+        p *= when (crowd.size) { 1 -> 0.2f; 2 -> 0.45f; else -> 0.7f }
+    if (bullet) p *= 0.85f
+    p *= when (adjust) {
+        Adjust.AGGRESSIVE -> 0.65f
+        Adjust.RUN_AFTER -> 1.15f
+        Adjust.POSSESSION -> 0.75f
+        null -> 1f
+    }
+    p = p.coerceAtMost(0.92f)
+    crowd.forEach { it.ballCool = 10f }
+    if (rng.nextFloat() >= p) return false
+
+    // Who got there: the better placed, the likelier.
+    var roll = rng.nextFloat() * chances.sum()
+    var d = crowd.last()
+    for (i in crowd.indices) {
+        roll -= chances[i]
+        if (roll < 0f) { d = crowd[i]; break }
+    }
+    val heavy = d.role == Role.S || Player.unit(d.player.str) > 0.6f || d.player.stars > 0
+    var pick = when (crowd.size) { 1 -> 0.15f; 2 -> 0.32f; else -> 0.45f } +
+        d.player.stars * 0.04f + (d.awareness - 0.5f) * 0.1f + if (d.has(Ability.BALL_HAWK)) 0.15f else 0f
+    // Going up for it leaves it hanging for the defender; cradling it gives him little to take.
+    if (adjust == Adjust.AGGRESSIVE) pick += 0.12f
+    if (adjust == Adjust.POSSESSION) pick *= 0.5f
+    if (d.blind) pick = 0f
+    val hitter = d.has(Ability.HIT_STICK)
+    when {
+        // Arriving at full speed with some weight behind him: he goes through the man.
+        momentum(d) > (if (hitter) 0.45f else 0.7f) && (heavy || hitter) && rng.nextFloat() < (if (hitter) 0.75f else 0.55f) -> {
+            facts.breaker = d
+            ball.deflect(rng, swat = true)
+            r.knockDown(1.1f)
+            d.knockDown(0.6f)
+            hurt(r, 0.02f)
+            call("BIG HIT - BROKEN UP!")
+        }
+        rng.nextFloat() < pick -> intercept(d)
+        else -> {
             facts.breaker = d
             ball.deflect(rng, swat = true)
             call("SWATTED!")
         }
-        return true
     }
-    return false
-}
-
-private fun PlaySim.swatChance(r: Actor, d: Actor, extra: Int): Float {
-    val close = (1f - d.distanceTo(r) / CONTEST).coerceIn(0f, 1f)
-    val reach = d.player.height - r.player.height
-    var c = 0.16f + close * 0.2f + (Player.unit(d.player.tec) - r.hands) * 0.2f + reach * 0.015f
-    // A tight end with a height edge goes up and takes it.
-    if (r.role == Role.TE && reach < 0) c += reach * 0.025f - Player.unit(r.player.agi) * 0.08f
-    c *= when (r.player.tier) { Tier.NORMAL -> 1f; Tier.STAR -> 0.72f; Tier.XFACTOR -> 0.55f }
-    c *= 1f + d.player.stars * 0.15f
-    if (r.has(Ability.SKY_HOOK)) c *= 0.75f
-    if (d.inZone(Zone.NO_FLY)) c *= 1.8f
-    if (bullet) c *= 0.75f
-    if (d.blind) c *= 0.5f
-    return (c * skill + extra * 0.09f).coerceIn(0.04f, 0.75f)
+    return true
 }
 
 private fun PlaySim.defend(d: Actor) {
@@ -149,9 +204,9 @@ private fun PlaySim.defend(d: Actor) {
     val covering = receivers.any { it.upright && it.distanceTo(d) < 2f }
     val pick = skill * (1f + d.player.stars * 0.25f) * (if (d.has(Ability.BALL_HAWK)) 1.5f else 1f) *
         (if (d.inZone(Zone.NO_FLY)) 2f else 1f) * when {
-        ball.tipped -> 0.16f
-        covering -> 0.07f
-        else -> 0.28f
+        ball.tipped -> 0.22f
+        covering -> 0.12f
+        else -> 0.34f
     }
     val roll = rng.nextFloat()
     when {
@@ -163,20 +218,47 @@ private fun PlaySim.defend(d: Actor) {
     }
 }
 
-private fun PlaySim.catchBall(a: Actor) {
-    if (a.y < 0f || a.y > FIELD_WIDTH || a.x > 110f) {
+private fun PlaySim.catchBall(a: Actor, contested: Boolean = false) {
+    // Some men can get their feet down where others can't.
+    val grace = when {
+        a.has(Ability.TOE_DRAG) -> 1.2f
+        adjust == Adjust.POSSESSION -> 0.6f
+        else -> 0f
+    }
+    if (a.y < -grace || a.y > FIELD_WIDTH + grace || a.x > 110f) {
         ball.deflect(rng)
         ball.live = false
         finish(PlayEnd.INCOMPLETE, los, "OUT OF BOUNDS")
         return
     }
+    val toes = a.y < 0f || a.y > FIELD_WIDTH
     val diving = a.act == Act.DIVE
     facts.catcher = a
     facts.beaten = actors.filter { !it.offense }.minByOrNull { it.distanceTo(a) }
     giveBall(a)
-    immune = 0.15f
-    if (a.x >= 100f) finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
-    else if (diving) downAt(a, a.x, PlayEnd.TACKLED, "DIVING CATCH")
+    when {
+        adjust == Adjust.RUN_AFTER -> {
+            immune = 0.3f
+            if (contested) a.stun = 0.15f
+        }
+        contested || adjust == Adjust.AGGRESSIVE -> {
+            // Winning a fight for the ball takes all his speed; he has to gather before he can run.
+            immune = 0f
+            a.vx *= 0.3f
+            a.vy *= 0.3f
+            a.stun = if (adjust == Adjust.AGGRESSIVE) 0.6f else 0.45f
+        }
+        else -> immune = 0.15f
+    }
+    when {
+        a.x >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
+        toes -> downAt(a, a.x, PlayEnd.OUT_OF_BOUNDS, "TOE TAP!")
+        adjust == Adjust.POSSESSION -> {
+            a.knockDown(1f)
+            downAt(a, a.x, PlayEnd.TACKLED, "SECURE CATCH")
+        }
+        diving -> downAt(a, a.x, PlayEnd.TACKLED, "DIVING CATCH")
+    }
 }
 
 private fun PlaySim.intercept(d: Actor) {

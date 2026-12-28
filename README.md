@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.11: one full game, you vs the CPU
+## Version 0.14: exhibition matches with all 32 cities
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
@@ -14,6 +14,7 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 | Run play | Tap the running back before the snap |
 | Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
 | Scramble | Release a throw aimed backwards |
+| Hard count | Tap the center before the snap |
 | New routes and formation | AUDIBLE button |
 | Lob / bullet pass | Tap open grass (a second finger works while aiming); the arc shows which |
 | Timeout, tempo, roster | COACH button, before the snap or after the whistle |
@@ -22,7 +23,9 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 | Juke | Swipe up or down while running |
 | Dive / stiff arm | Swipe forward / back while running |
 | Skill stick | Flick up or down to spin, ahead to truck, back to hurdle |
-| Stiff arm / lateral | Tap the stick / hold it |
+| Stiff arm / free run | Tap the stick / hold it, then steer |
+| Lateral | Tap a teammate behind the ball carrier |
+| Coach the catch | With the pass in the air, swipe up (attack), ahead (run) or down (secure) |
 | Kick | Tap to lock aim, tap to lock power |
 
 ## Build
@@ -35,7 +38,9 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/PlaySim.kt` - the flow of a play: snap, throw, tackle
 - `engine/Brains.kt` - how the 22 players think
 - `engine/Blocking.kt` - line battles and downfield blocks
-- `engine/BallPlay.kt` - catches, tips, interceptions
+- `engine/BallPlay.kt` - catches, coverage, pass breakups, interceptions
+- `engine/Schemes.kt` - offensive formations, run concepts and defensive coverages
+- `engine/League.kt` - the 32 clubs, their numbers and ratings
 - `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics
 - `engine/Roster.kt` - players, ratings and backups
 - `engine/Abilities.kt` - superstar abilities and Zone objectives

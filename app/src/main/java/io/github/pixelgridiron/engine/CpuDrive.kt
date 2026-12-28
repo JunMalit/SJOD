@@ -14,7 +14,7 @@ object CpuDrive {
         fun log(text: String) = events.add(
             DriveEvent(text, match.los, match.quarter, match.clock, match.playerScore, match.cpuScore))
 
-        val skill = match.difficulty.cpuSkill
+        val skill = match.difficulty.cpuSkill * match.cpuEdge
         val rng = match.rng
         log("CPU BALL AT ${match.spotText()}")
 

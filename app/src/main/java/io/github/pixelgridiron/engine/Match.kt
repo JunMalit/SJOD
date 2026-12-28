@@ -64,6 +64,8 @@ class Match(
         private set
     /** How often flags fly: 0 is never, 1 is the NFL rate. */
     var flagRate = 0f
+    /** Above 1 when the CPU's offense outclasses your defense. */
+    var cpuEdge = 1f
     /** 0..1, how worked up the players are after a momentum swing. */
     var heat = 0f
         private set

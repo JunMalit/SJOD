@@ -5,6 +5,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Decides where every player without the ball wants to go. */
 internal fun PlaySim.think(dt: Float) {
@@ -33,8 +34,14 @@ private fun PlaySim.goForBall(a: Actor, dt: Float): Boolean {
     val (lx, ly, t) = ball.landing()
     val dist = a.distanceTo(lx, ly)
     val range = if (ball.tipped) 8f else if (a.offense) 11f else 14f
-    val noticed = ball.age > (if (ball.tipped) 0.1f else a.reaction / skill.coerceAtLeast(0.9f))
+    val noticed = ball.age > (if (ball.tipped) 0.1f else a.reaction / skill.coerceAtLeast(0.9f) +
+        if (!a.offense && qb.has(Ability.NO_LOOK)) 0.15f else 0f)
     if (!noticed || dist > range) return false
+    // A deep man who can't get there stays between the catch and the goal line to make the tackle.
+    if (!a.offense && a.deepZone && dist > a.speed * t + 1.6f) {
+        a.runTo(min(lx + 5f, 101f), ly, 1f, ease = false)
+        return true
+    }
     a.runTo(lx, ly, 1f, ease = dist < 1.5f)
     // Lay out when running alone won't get there.
     val reachable = a.speed * t + 0.7f
@@ -67,6 +74,12 @@ private fun PlaySim.offenseBeforeThrow(a: Actor) {
 private fun PlaySim.pocket(q: Actor) {
     q.face = 1
     if (phase != Phase.DROPBACK) return
+    if (handOffPending && set.underCenter) {
+        // Turn and run the ball back to the deep man.
+        q.runTo(los - 4.8f, mid, 0.85f)
+        q.face = -1
+        return
+    }
     if (handOffPending || faking) { q.runTo(runningBack.x, runningBack.y, 0.35f); q.face = 1; return }
     var tx = los - 7f
     var ty = q.y
@@ -200,7 +213,7 @@ private fun PlaySim.handFight(d: Actor, m: Actor, dt: Float) {
     val side = if (m.y > d.y) 1f else -1f
     if (!d.fought && m.x < los + 6f) {
         d.fought = true
-        if (d.release + rng.nextFloat() * 0.5f > m.release + 0.25f) {
+        if (d.release + rng.nextFloat() * 0.5f + (if (d.has(Ability.PRESS_KING)) 0.25f else 0f) > m.release + 0.25f) {
             m.vx *= 0.45f; m.vy = m.vy * 0.45f + side * 1.5f
         } else {
             d.vx *= 0.4f; d.vy -= side * 2f
@@ -216,20 +229,33 @@ private fun PlaySim.handFight(d: Actor, m: Actor, dt: Float) {
 private fun PlaySim.zoneCover(d: Actor) {
     val (zx, zy) = d.zone ?: return
     if (d.deepZone) {
-        // Stay on top of everything in this part of the field.
-        val width = if (zoneCoverage) 11f else 30f
-        val threat = receivers.filter { abs(it.y - zy) < width }.maxByOrNull { it.x }
-        val x = max(zx, (threat?.x ?: zx) + 5.5f).coerceAtMost(108f)
-        val y = if (threat != null && threat.x > zx - 8f) (threat.y * 0.7f + zy * 0.3f) else zy
-        d.runTo(x, y, if (elapsed < 0.6f) 0.5f else 0.95f)
+        // Stay on top of everything in this part of the field: nothing gets behind him.
+        val threat = receivers.filter { abs(it.y - zy) < d.deepWidth }.maxByOrNull { it.x }
+        val cushion = if (d.role == Role.S) 7f else 4.5f
+        val x = max(zx, (threat?.x ?: zx) + cushion).coerceAtMost(108f)
+        val y = if (threat != null && threat.x > zx - 9f) (threat.y * 0.65f + zy * 0.35f) else zy
+        d.runTo(x, y, if (elapsed < 0.5f) 0.6f else 1f)
     } else {
         val man = receivers.filter { it.distanceTo(zx, zy) < 9f }.minByOrNull { it.distanceTo(d) }
         if (man != null) {
             val (px, py) = man.past(readLag(d))
-            d.runTo(px + 1.2f, py * 0.8f + zy * 0.2f, 0.9f)
+            // Underneath men pass a deep route off rather than chase it.
+            d.runTo(min(px + 1.2f, zx + 6f), py * 0.8f + zy * 0.2f, 0.9f)
         }
         else d.runTo(zx, zy + (qb.y - zy) * 0.15f, 0.6f)
     }
+}
+
+/** Seconds until a man running at [s] can cut off a runner, or null if he never will. */
+private fun interceptTime(px: Float, py: Float, vx: Float, vy: Float, s: Float): Float? {
+    val a = vx * vx + vy * vy - s * s
+    val b = 2f * (px * vx + py * vy)
+    val c = px * px + py * py
+    if (abs(a) < 0.001f) return if (b < 0f) -c / b else null
+    val disc = b * b - 4f * a * c
+    if (disc < 0f) return null
+    val r = sqrt(disc)
+    return listOf((-b - r) / (2f * a), (-b + r) / (2f * a)).filter { it > 0f }.minOrNull()
 }
 
 /** Chase the ball carrier at an angle that cuts him off, and dive when he is getting away. */
@@ -241,13 +267,26 @@ private fun PlaySim.pursue(d: Actor, c: Actor, dt: Float) {
         return
     }
     val dist = d.distanceTo(c)
-    val lead = min(0.9f, dist / d.speed * 0.8f)
-    var tx = c.x + c.vx * lead
-    var ty = c.y + c.vy * lead
-    // Deep men keep the runner in front of them.
-    if (d.role == Role.S && dist > 8f) tx += if (c.offense) 3f else -3f
+    var tx: Float
+    var ty: Float
+    if (c.offense) {
+        // Assume he turns on the jets toward the goal, and take the angle that gets there first.
+        val vx = max(c.vx, c.speed * 0.8f)
+        val vy = c.vy * 0.5f
+        val t = interceptTime(c.x - d.x, c.y - d.y, vx, vy, d.speed)
+        val lead = min(t ?: 2.5f, 2.5f)
+        tx = min(c.x + vx * lead, 100.5f)
+        ty = (c.y + vy * lead).coerceIn(1f, FIELD_WIDTH - 1f)
+        // No angle at all: the safety runs for the pylon side to force him out.
+        if (t == null && d.role == Role.S) tx = min(tx + 4f, 100.5f)
+    } else {
+        val lead = min(0.9f, dist / d.speed * 0.8f)
+        tx = c.x + c.vx * lead
+        ty = c.y + c.vy * lead
+        if (d.role == Role.S && dist > 8f) tx -= 3f
+    }
     if (dist < 2f) { tx = c.x + c.vx * 0.12f; ty = c.y + c.vy * 0.12f }
-    d.runTo(tx, ty, 1f, ease = false)
+    d.runTo(tx, ty, if (d.has(Ability.CLOSER)) 1.08f else 1f, ease = false)
     if (d.free && dist in 1.2f..3f) {
         val away = (c.vx - d.vx) * (c.x - d.x) + (c.vy - d.vy) * (c.y - d.y) > 0f
         val urge = if (away) 7f else 1.5f

@@ -72,26 +72,53 @@ class Injury(val slot: Int, val number: Int, val role: Role, val estimate: Strin
  * Both sides of the ball that take the field: your offense and the CPU defense.
  * A slot is a place in the starting 22, in the order [PlaySim] lines them up.
  */
-class Rosters(seed: Long) {
+class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
     val starters: List<Player>
     private val bench = HashMap<Role, List<Player>>()
 
     init {
-        val rng = Random(seed)
-        val used = HashSet<Pair<Boolean, Int>>()
-        fun make(role: Role, offense: Boolean, depth: Int, like: Player?, elite: Tier = Tier.NORMAL): Player {
-            val range = when (role) {
-                Role.QB -> 1..19
-                Role.RB -> 20..39
-                Role.WR -> if (rng.nextBoolean()) 10..19 else 80..89
-                Role.TE -> 80..89
-                Role.OL -> 60..79
-                Role.DL -> 90..99
-                Role.LB -> 40..59
-                Role.CB, Role.S -> 20..39
+        val offense = unit(seed, League.team(home), true)
+        val defense = unit(seed, League.team(away), false)
+        starters = offense.first + defense.first
+        bench.putAll(offense.second)
+        bench.putAll(defense.second)
+    }
+
+    /** One side of the ball for one club. The same seed always builds the same men. */
+    private fun unit(seed: Long, sheet: TeamSheet, offense: Boolean): Pair<List<Player>, Map<Role, List<Player>>> {
+        val rng = Random(seed * 31 + sheet.abbr.hashCode() * 2L + if (offense) 0 else 1)
+        val roles = if (offense) SLOTS.subList(0, 11) else SLOTS.subList(11, 22)
+        val numbers = if (offense) sheet.offense else sheet.defense
+        // Some clubs are just better than others this time around.
+        val club = rng.nextInt(9) - 4
+        val seen = HashMap<Role, Int>()
+        val quality = IntArray(11) { i ->
+            val rank = seen.getOrDefault(roles[i], 0)
+            seen[roles[i]] = rank + 1
+            val base = when (roles[i]) {
+                Role.QB -> 80
+                Role.RB -> 80
+                Role.WR -> 85 - rank * 6
+                Role.CB -> 82 - rank * 5
+                Role.TE, Role.S -> 78
+                Role.DL -> 79
+                Role.OL, Role.LB -> 77
             }
-            var n = range.random(rng)
-            while (!used.add(offense to n)) n = if (used.size < 60) range.random(rng) else (1..99).random(rng)
+            base + club + rng.nextInt(7) + rng.nextInt(7) - 6
+        }
+        // Depth chart order holds: the number one is never worse than the number two.
+        for (role in listOf(Role.WR, Role.CB)) {
+            val at = roles.indices.filter { roles[it] == role }
+            at.map { quality[it] }.sortedDescending().forEachIndexed { n, q -> quality[at[n]] = q }
+        }
+        // One or two X factors and a few stars. Linemen on offense don't get the spotlight.
+        val ranked = (0..10).filter { roles[it] != Role.OL }.sortedByDescending { quality[it] }
+        val xCount = 1 + rng.nextInt(2)
+        val tiers = Array(11) { Tier.NORMAL }
+        ranked.take(xCount).forEach { tiers[it] = Tier.XFACTOR }
+        ranked.drop(xCount).take(3).forEach { tiers[it] = Tier.STAR }
+
+        fun make(role: Role, number: Int, depth: Int, like: Player?, q: Int = 70, tier: Tier = Tier.NORMAL): Player {
             // A backup is the starter minus something: sometimes barely, sometimes comically.
             val drop = when {
                 like == null -> 0
@@ -100,39 +127,43 @@ class Rosters(seed: Long) {
                 rng.nextFloat() < 0.1f -> 18 + rng.nextInt(10)
                 else -> 4 + rng.nextInt(10)
             }
+            val target = when (tier) {
+                Tier.XFACTOR -> (q + 9).coerceIn(92, 97)
+                Tier.STAR -> (q + 3).coerceIn(85, 88)
+                Tier.NORMAL -> q.coerceIn(58, 81)
+            }
             fun r(base: Int?) = if (base != null) (base - drop - rng.nextInt(3)).coerceIn(50, 99)
-                else when (elite) {
-                    Tier.NORMAL -> 55 + (rng.nextInt(26) + rng.nextInt(28)) / 2
-                    Tier.STAR -> 84 + rng.nextInt(6)
-                    Tier.XFACTOR -> 91 + rng.nextInt(8)
-                }
+                else (target + rng.nextInt(5) - 2).coerceIn(50, 99)
             val height = like?.let { it.height + rng.nextInt(3) - 1 } ?: heights(role).random(rng)
-            val p = Player(n, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
+            val p = Player(number, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
                 r(like?.hnd), r(like?.tec), r(like?.tak), depth, height,
                 rng.nextInt(Player.SKIN_TONES), rng.nextInt(Player.CLEAT_COLORS))
             if (p.tier != Tier.NORMAL) p.ability = like?.ability ?: Ability.pool(role).randomOrNull(rng)
             if (p.tier == Tier.XFACTOR) p.zone = Zone.pool(role).randomOrNull(rng)
             return p
         }
-        // Each side gets one or two X factors and a few stars. Everyone else is a regular.
-        val elite = HashMap<Int, Tier>()
-        for (side in listOf(0..10, 11..21)) {
-            // Linemen on offense don't get the spotlight.
-            val spotlight = side.filter { SLOTS[it] != Role.OL }.shuffled(rng)
-            val xCount = 1 + rng.nextInt(2)
-            spotlight.take(xCount).forEach { elite[it] = Tier.XFACTOR }
-            spotlight.drop(xCount).take(3).forEach { elite[it] = Tier.STAR }
+        val starters = roles.mapIndexed { i, role -> make(role, numbers[i], 0, null, quality[i], tiers[i]) }
+        val spare = if (offense) sheet.offenseBench else sheet.defenseBench
+        val spareRoles = if (offense) listOf(Role.QB, Role.RB, Role.WR, Role.WR, Role.TE, Role.OL, Role.OL)
+            else listOf(Role.DL, Role.DL, Role.LB, Role.CB, Role.CB, Role.S)
+        val count = HashMap<Role, Int>()
+        val backups = spareRoles.mapIndexed { i, role ->
+            val depth = count.getOrDefault(role, 0) + 1
+            count[role] = depth
+            make(role, spare[i], depth, starters[roles.indexOf(role)])
         }
-        starters = SLOTS.mapIndexed { i, role -> make(role, i < 11, 0, null, elite[i] ?: Tier.NORMAL) }
-        for (role in Role.values()) {
-            val slot = SLOTS.indexOf(role)
-            val count = if (role == Role.WR || role == Role.OL || role == Role.DL || role == Role.CB) 2 else 1
-            bench[role] = (1..count).map { make(role, slot < 11, it, starters[slot]) }
-        }
+        return starters to backups.groupBy { it.role }
     }
 
     private val status = Array(SLOTS.size) { Health.FINE }
-    private val snapsLeft = IntArray(SLOTS.size)
+    /** Game clock time, in seconds played, when each hurt man can return. */
+    private val returnAt = FloatArray(SLOTS.size)
+    /** Seconds of football played, and the length of a quarter. Kept current by the UI. */
+    var now = 0f
+        private set
+    var quarterSeconds = 120
+    /** Just back: marked on the field until the next snap. */
+    val returning = HashSet<Int>()
     /** Comes back at full strength, rather than limited. */
     private val toughedOut = BooleanArray(SLOTS.size)
     private val substitute = arrayOfNulls<Player>(SLOTS.size)
@@ -154,6 +185,10 @@ class Rosters(seed: Long) {
         else -> starters[slot]
     }
 
+    /** The backup tight end, for two tight end sets, unless he is busy filling in. */
+    fun secondTightEnd(): Player? =
+        bench.getValue(Role.TE).firstOrNull { it !in lost && it !in substitute }
+
     private fun nextUp(role: Role): Player? =
         bench.getValue(role).firstOrNull { it !in lost && it !in substitute }
 
@@ -168,35 +203,39 @@ class Rosters(seed: Long) {
             // The backup went down too. He is done for the day.
             lost.add(victim)
             substitute[slot] = replacement
-            return Injury(slot, victim.number, role, "INDEFINITE")
+            returnAt[slot] = NEVER
+            return Injury(slot, victim.number, role, "RULED OUT FOR GAME")
         }
         status[slot] = Health.OUT
         substitute[slot] = replacement
+        returning.remove(slot)
         val roll = rng.nextFloat()
-        val snaps = when {
-            roll < 0.35f -> 1 + rng.nextInt(3)
-            roll < 0.70f -> 4 + rng.nextInt(7)
-            roll < 0.86f -> 11 + rng.nextInt(12)
-            // Some of these never come back.
-            else -> if (rng.nextFloat() < 0.2f) 20 + rng.nextInt(15) else NEVER
+        val q = quarterSeconds.toFloat()
+        val away = q * when {
+            roll < 0.35f -> 0.15f + rng.nextFloat() * 0.3f
+            roll < 0.70f -> 0.5f + rng.nextFloat() * 0.75f
+            roll < 0.86f -> 1.25f + rng.nextFloat() * 1.25f
+            else -> 0f
         }
-        snapsLeft[slot] = snaps
-        toughedOut[slot] = rng.nextFloat() < if (snaps <= 3) 0.75f else if (snaps <= 10) 0.55f else 0.2f
+        // Some of these never come back.
+        val done = roll >= 0.86f && rng.nextFloat() < 0.8f || now + away >= q * 4f
+        returnAt[slot] = if (done) NEVER else now + if (away > 0f) away else q * (2.5f + rng.nextFloat())
+        toughedOut[slot] = rng.nextFloat() < if (away < q * 0.5f) 0.75f else if (away < q * 1.25f) 0.55f else 0.2f
         // The estimate is only rough.
-        val guess = (snaps + rng.nextInt(5) - 2).coerceAtLeast(1)
-        val estimate = if (roll >= 0.86f) "INDEFINITE" else if (guess == 1) "1 PLAY" else "$guess PLAYS"
+        val guess = (((returnAt[slot] - now) * (0.85f + rng.nextFloat() * 0.3f) / 5f).roundToInt() * 5).coerceAtLeast(10)
+        val estimate = if (done) "RULED OUT FOR GAME" else "${guess / 60}:${(guess % 60).toString().padStart(2, '0')}"
         return Injury(slot, victim.number, role, estimate)
     }
 
-    /** Counts down after a snap (or a rest). Returns news of anyone coming back. */
-    fun recover(snaps: Int = 1, except: Int = -1): List<String> {
+    /** Lets [seconds] of game time pass. Returns news of anyone coming back. */
+    fun recover(seconds: Float): List<String> {
+        now += seconds
         val news = mutableListOf<String>()
         for (slot in SLOTS.indices) {
-            if (slot == except || status[slot] != Health.OUT || snapsLeft[slot] >= NEVER) continue
-            snapsLeft[slot] -= snaps
-            if (snapsLeft[slot] > 0) continue
+            if (status[slot] != Health.OUT || returnAt[slot] > now) continue
             status[slot] = if (toughedOut[slot]) Health.BACK else Health.LIMITED
             substitute[slot] = null
+            returning.add(slot)
             val who = "#${starters[slot].number} ${SLOTS[slot].name}"
             news.add(if (toughedOut[slot]) "$who IS BACK!" else "$who IS BACK - LIMITED")
         }
@@ -215,7 +254,7 @@ class Rosters(seed: Long) {
     }
 
     companion object {
-        private const val NEVER = 10_000
+        private const val NEVER = Float.MAX_VALUE
         private fun heights(role: Role) = when (role) {
             Role.QB -> 72..77
             Role.RB -> 68..73

@@ -10,6 +10,9 @@ const val FIELD_WIDTH = 53.3f
 
 enum class Phase { PRE_SNAP, DROPBACK, PASS, CARRY, OVER }
 
+/** What the receiver is told to do while the ball is in the air. */
+enum class Adjust { AGGRESSIVE, RUN_AFTER, POSSESSION }
+
 /**
  * One live play on the field, stepped at a fixed rate by the UI.
  * This file holds the flow of the play; player behaviour is in Brains.kt,
@@ -24,6 +27,7 @@ class PlaySim(
     val rosters: Rosters = Rosters(rng.nextLong()),
     /** Chance of each foul on this snap. Empty means a clean play. */
     odds: Map<Foul, Float> = emptyMap(),
+    private val down: Int = 1,
 ) {
     val actors = mutableListOf<Actor>()
     internal val facts = PlayFacts()
@@ -56,6 +60,15 @@ class PlaySim(
         private set
     var zoneCoverage = false
         private set
+    /** The defensive call for this snap. */
+    val scheme = pickScheme(down, firstDownAt - los, los, skill, rng)
+    internal val press = rng.nextFloat() < 0.35f
+    /** The offensive set, which also decides the run that goes with it. */
+    lateinit var set: Formation
+        private set
+    /** Counter runs start the wrong way and cut back. */
+    private var cutBackTo: Float? = null
+    private var runTime = 0f
 
     private var clock = 0f
     private var jukeTime = 0f
@@ -71,8 +84,59 @@ class PlaySim(
         internal set
     var lateralTime = 0f
         internal set
+    var adjust: Adjust? = null
+        private set
+    fun adjustCatch(a: Adjust) {
+        if (phase == Phase.PASS && ball.live && !ball.tipped) adjust = a
+    }
+    /** The movement stick: a field direction of length 0..1, or null to run on automatically. */
+    var steer: Pair<Float, Float>? = null
     /** False while the joystick has to wait. */
     val canMove get() = moveCooldown <= 0f
+
+    /** What the quarterback is yelling, and for how much longer. */
+    var shout = ""
+        private set
+    var shoutTime = 0f
+        private set
+    private var counts = 0
+    private val silly = rng.nextFloat() < 0.05f
+    /** The offense just made a big play, so the defense is on its heels. */
+    var momentum = false
+
+    /** The center in the line of five. */
+    val center: Actor get() = actors[8]
+
+    /**
+     * Try to draw the defense offside. [stale] is how many times it has been tried this quarter.
+     * Returns false if nothing could be yelled.
+     */
+    fun hardCount(stale: Int): Boolean {
+        if (phase != Phase.PRE_SNAP || !isSet || jumper != null || shoutTime > 0.3f) return false
+        val words = if (silly) listOf("HUT 1!", "HUT 2!", "WHO LET THE DOGS OUT?")
+            else listOf("SET HUT!", "TURBO SET!", "SOMEBODY JUMP OFFSIDES, DAMN!")
+        shout = words[minOf(counts, 2)]
+        shoutTime = 1.1f
+        val fade = listOf(1f, 0.55f, 0.3f)[minOf(counts, 2)] / (1f + stale * 0.3f)
+        counts++
+        var tense = 1f
+        if (down == 4 && firstDownAt - los <= 3f) tense *= 2.2f
+        if (los >= 95f) tense *= 1.6f
+        if (momentum) tense *= 1.5f
+        val roll = rng.nextFloat()
+        val draw = (0.045f * tense * fade).coerceAtMost(0.2f)
+        // Your own man is the one who flinches, now and then.
+        val flinch = 0.008f * (1f + (counts - 1) * 0.4f)
+        val foul = when {
+            roll < draw -> if (rng.nextBoolean()) Foul.OFFSIDE else Foul.NEUTRAL_ZONE
+            roll < draw + flinch -> Foul.FALSE_START
+            else -> return true
+        }
+        plan = foul
+        jumpAt = setTime + 0.25f
+        unabated = false
+        return true
+    }
     /** When the ball first left the quarterback's hands or legs became a run; defenses read it. */
     internal var runReadAt = -1f
     /** Sideline position a called run aims for until it crosses the line. */
@@ -120,6 +184,7 @@ class PlaySim(
     val announced get() = flag != null && overTime >= ANNOUNCE_AT
 
     init {
+        zoneCoverage = scheme.zone
         lineUp()
         // Blitzes draw more holding and roughing; tight man coverage draws more grabbing.
         val blitzing = actors.any { it.blitz }
@@ -140,15 +205,22 @@ class PlaySim(
 
     private fun add(role: Role, offense: Boolean, x: Float, y: Float, speed: Float): Actor {
         val slot = actors.size
-        val p = rosters.inSlot(slot)
+        val b = Actor(role, offense, x.coerceIn(-9f, 109f), y, speed)
+        b.slot = slot
+        outfit(b, rosters.inSlot(slot), speed)
+        actors.add(b)
+        return b
+    }
+
+    /** Puts a player's ratings into a body on the field. */
+    private fun outfit(b: Actor, p: Player, speed: Float) {
         fun u(r: Int) = Player.unit(r)
         // Stars have an extra gear.
         val pace = speed * (1f + p.stars * 0.02f) * (0.9f + u(p.spd) * 0.2f) * (0.98f + rng.nextFloat() * 0.04f) *
-            if (offense) 1f else 0.9f + skill * 0.1f
-        val b = Actor(role, offense, x.coerceIn(-9f, 109f), y, pace)
-        b.slot = slot
+            if (b.offense) 1f else 0.9f + skill * 0.1f
+        b.setPace(pace)
         b.player = p
-        b.zoned = p.zone != null && rosters.zoneState(slot).active
+        b.zoned = !b.packaged && p.zone != null && rosters.zoneState(b.slot).active
         if (b.zoned) b.speedBoost(if (p.zone == Zone.HEAT_SEEKER) 1.08f else 1.03f)
         b.hands = u(p.hnd)
         b.release = u(p.tec)
@@ -158,8 +230,6 @@ class PlaySim(
         b.power = (0.75f + u(p.str) * 0.5f) * (1f + p.stars * 0.07f)
         b.reaction = 0.42f - u(p.awr) * 0.24f + rng.nextFloat() * 0.04f
         b.aggression = 0.6f + rng.nextFloat() * 0.8f
-        actors.add(b)
-        return b
     }
 
     private fun lineUp() {
@@ -168,71 +238,22 @@ class PlaySim(
         val wr1 = add(Role.WR, true, los - 0.6f, 5f, 8.0f)
         val wr2 = add(Role.WR, true, los - 0.6f, FIELD_WIDTH - 5f, 8.0f)
         val slot = add(Role.WR, true, los - 1.2f, 13f, 7.8f)
-        val te = add(Role.TE, true, los - 1f, mid + 11f, 6.9f)
+        val te = add(Role.TE, true, los - 1f, mid + 8.6f, 6.9f)
         for (dy in listOf(-6f, -3f, 0f, 3f, 6f)) add(Role.OL, true, los - 0.8f, mid + dy, 5f)
         receivers.addAll(listOf(wr1, wr2, slot, te, runningBack))
 
         for (dy in listOf(-7f, -2.3f, 2.3f, 7f)) add(Role.DL, false, los + 0.9f, mid + dy, 5.7f)
-        val lb1 = add(Role.LB, false, los + 5f, mid + 5f, 6.7f)
-        val lb2 = add(Role.LB, false, los + 5f, mid - 4f, 6.7f)
-        val cb1 = add(Role.CB, false, los + 5f, wr1.y + 0.5f, 7.7f)
-        val cb2 = add(Role.CB, false, los + 5f, wr2.y - 0.5f, 7.7f)
-        val nickel = add(Role.CB, false, los + 4f, slot.y + 1f, 7.5f)
-        val ss = add(Role.S, false, los + 9f, mid + 11f, 7.3f)
-        val fs = add(Role.S, false, los + 14f, mid - 2f, 7.4f)
-        callDefense(lb1, lb2, cb1, cb2, nickel, ss, fs)
+        add(Role.LB, false, los + 5f, mid + 5f, 6.8f)
+        add(Role.LB, false, los + 5f, mid - 4f, 6.8f)
+        add(Role.CB, false, los + 5f, wr1.y + 0.5f, 7.9f)
+        add(Role.CB, false, los + 5f, wr2.y - 0.5f, 7.9f)
+        add(Role.CB, false, los + 4f, slot.y + 1f, 7.8f)
+        add(Role.S, false, los + 9f, mid + 11f, 7.7f)
+        add(Role.S, false, los + 14f, mid - 2f, 7.8f)
         newRoutes()
     }
 
-    /** Man or zone, and sometimes a blitz. */
-    private fun callDefense(lb1: Actor, lb2: Actor, cb1: Actor, cb2: Actor, nickel: Actor, ss: Actor, fs: Actor) {
-        val (wr1, wr2, slot, te) = receivers
-        zoneCoverage = rng.nextFloat() < 0.45f
-        val blitzers = mutableListOf<Actor>()
-        if (rng.nextFloat() < 0.22f + (skill - 1f) * 0.4f) {
-            val pool = mutableListOf(lb1, lb2, nickel, ss)
-            blitzers.add(pool.removeAt(rng.nextInt(pool.size)))
-            if (rng.nextFloat() < 0.3f) blitzers.add(pool.removeAt(rng.nextInt(pool.size)))
-        }
-        blitzers.forEach { it.blitz = true }
-
-        if (zoneCoverage) {
-            fun zone(d: Actor, depth: Float, y: Float, deep: Boolean) {
-                d.zone = (los + depth + rng.nextFloat() * 3f - 1.5f).coerceAtMost(107f) to y + rng.nextFloat() * 3f - 1.5f
-                d.deepZone = deep
-            }
-            zone(cb1, 16f, 8f, true)
-            zone(fs, 18f, mid, true)
-            zone(cb2, 16f, FIELD_WIDTH - 8f, true)
-            zone(nickel, 5f, 10f, false)
-            zone(lb2, 7f, mid - 7f, false)
-            zone(lb1, 7f, mid + 6f, false)
-            zone(ss, 6f, FIELD_WIDTH - 11f, false)
-        } else {
-            // Some corners walk up and press.
-            for (cb in listOf(cb1, cb2, nickel)) if (rng.nextFloat() < 0.35f) cb.x = los + 1.6f
-            cb1.mark = wr1
-            cb2.mark = wr2
-            nickel.mark = slot
-            ss.mark = te
-            lb1.mark = runningBack
-            fs.zone = los + 15f to mid
-            fs.deepZone = true
-            lb2.zone = los + 7f to mid
-            // Someone has to cover for the blitzer.
-            val spare = mutableListOf(lb2, fs)
-            for (b in blitzers) {
-                val m = b.mark ?: continue
-                val cover = spare.firstOrNull { !it.blitz && it.mark == null } ?: continue
-                cover.mark = m
-                cover.zone = null
-                cover.deepZone = false
-                b.mark = null
-            }
-        }
-    }
-
-    /** Picks fresh routes for every receiver. Also used by the audible button. */
+    /** Picks a fresh formation and routes. Also used by the audible button. */
     fun newRoutes() {
         if (phase != Phase.PRE_SNAP || !isSet) return
         newFormation()
@@ -245,7 +266,9 @@ class PlaySim(
                 listOf(x + 3f to y + 9f, x + 9f to y + 12f) to true,
                 listOf(x + 6f to y - 14f, x + 9f to y - 17f) to true,
                 listOf(x + 9f to y + 1f) to true,
-                listOf(x + 4f to y + 10f, x + 30f to y + 14f) to false,
+                listOf(x + 4f to y + 10f, x + 30f to y + 14f) to false,             // wheel
+                listOf(x + 2f to y - 12f, x + 6f to y - 18f) to false,              // swing
+                listOf(x + 7f to y + 5f, x + 13f to y - 4f) to false,               // angle
             ) else listOf(
                 listOf(x + 45f to y) to false,                                      // go
                 listOf(x + 11f to y, x + 9f to y + inward * 2f) to true,            // curl
@@ -253,6 +276,11 @@ class PlaySim(
                 listOf(x + 9f to y, x + 10f to y + inward * 20f) to false,          // in
                 listOf(x + 3f to y, x + 20f to y + inward * 15f) to false,          // slant
                 listOf(x + 12f to y, x + 25f to y - inward * 5f) to false,          // corner
+                listOf(x + 10f to y, x + 11f to y - inward * 8f) to true,           // out
+                listOf(x + 16f to y, x + 12f to y - inward * 3f) to true,           // comeback
+                listOf(x + 4f to y + inward * 4f, x + 7f to y + inward * 30f) to false, // drag
+                listOf(x + 3f to y - inward * 6f, x + 5f to y - inward * 9f) to true,   // flat
+                listOf(x + 6f to y + inward * 3f, x + 40f to y + inward * 4f) to false, // seam
             )
             val (points, sits) = routes[rng.nextInt(routes.size)]
             r.route = points.map { (px, py) ->
@@ -265,14 +293,34 @@ class PlaySim(
     }
 
     private fun newFormation() {
-        val sets = listOf(
-            Triple("SHOTGUN RIGHT", -5f, 2.6f), Triple("SHOTGUN LEFT", -5f, -2.6f),
-            Triple("SINGLEBACK", -7.6f, 0f), Triple("PISTOL", -7f, 0.8f),
-        )
-        val (name, dx, dy) = sets[rng.nextInt(sets.size)]
-        formation = name
-        runningBack.x = los + dx
-        runningBack.y = mid + dy
+        // Heavy sets belong near the goal line, mostly.
+        val pool = Formation.ALL.filter { it.run != RunConcept.DIVE || los >= 90f || rng.nextFloat() < 0.25f }
+        var next = pool[rng.nextInt(pool.size)]
+        if (::set.isInitialized) while (next === set) next = pool[rng.nextInt(pool.size)]
+        set = next
+        formation = "${next.label} - ${next.run.label}"
+
+        fun place(a: Actor, x: Float, y: Float) {
+            a.x = x.coerceIn(-9f, 109f)
+            a.y = y
+        }
+        place(qb, los + next.qb.first, mid + next.qb.second)
+        place(runningBack, los + next.rb.first, mid + next.rb.second)
+        val third = receivers[2]
+        val backup = if (next.twoTightEnds) rosters.secondTightEnd() else null
+        if (backup != null) {
+            third.role = Role.TE
+            third.packaged = true
+            outfit(third, backup, 6.8f)
+        } else if (third.packaged) {
+            third.role = Role.WR
+            third.packaged = false
+            outfit(third, rosters.inSlot(third.slot), 7.8f)
+        }
+        listOf(next.wr1, next.wr2, next.slot, next.te).forEachIndexed { i, (dx, y) ->
+            place(receivers[i], los + dx, y)
+        }
+        alignDefense()
     }
 
     /** Where each man is headed while the offense hurries to the line without a huddle. */
@@ -291,12 +339,47 @@ class PlaySim(
         }
     }
 
+    /** True while the offense is huddled or breaking it, as opposed to racing back without one. */
+    var huddled = false
+        private set
+    private var huddleTime = 0f
+
+    /** Standard and chew clock: meet in a huddle, then break and get set. */
+    fun huddle() {
+        if (phase != Phase.PRE_SNAP) return
+        spots = actors.map { it.x to it.y }
+        huddled = true
+        huddleTime = 0.8f
+        actors.forEach { a ->
+            if (a.offense) {
+                // Two rows facing each other.
+                a.x = los - if (a.slot % 2 == 0) 6f else 7.6f
+                a.y = mid + (a.slot / 2 - 2.5f) * 1.2f
+                a.face = if (a.slot % 2 == 0) -1 else 1
+            } else {
+                a.x = (a.x + 2f).coerceAtMost(109f)
+                a.y += (mid - a.y) * 0.2f
+            }
+        }
+    }
+
+    /** A tap skips the walk to the line. */
+    fun skipHuddle() {
+        val to = spots ?: return
+        if (!huddled) return
+        actors.forEachIndexed { i, a -> a.x = to[i].first; a.y = to[i].second; a.vx = 0f; a.vy = 0f; a.face = if (a.offense) 1 else -1 }
+        spots = null
+        huddled = false
+    }
+
     private fun hustle(dt: Float) {
         val to = spots ?: return
+        if (huddleTime > 0f) { huddleTime -= dt; return }
         var ready = true
         actors.forEachIndexed { i, a ->
             val (x, y) = to[i]
-            a.runTo(x, y)
+            a.chasing = true
+            a.runTo(x, y, if (huddled) 0.85f else 1f)
             a.step(dt)
             if (a.offense && a.distanceTo(x, y) > 0.6f) ready = false
         }
@@ -305,10 +388,16 @@ class PlaySim(
         for (a in actors) { a.vx = 0f; a.vy = 0f; a.face = if (a.offense) 1 else -1 }
         actors.forEachIndexed { i, a -> if (a.offense) { a.x = to[i].first; a.y = to[i].second } }
         spots = null
+        huddled = false
     }
 
     fun snap() {
-        if (phase == Phase.PRE_SNAP && isSet && foulsAtSnap()) phase = Phase.DROPBACK
+        if (phase == Phase.PRE_SNAP && isSet) {
+            // The marker on a returning player has done its job.
+            rosters.returning.clear()
+            shoutTime = 0f
+            if (foulsAtSnap()) phase = Phase.DROPBACK
+        }
     }
 
     /** Snaps and hands the ball to the running back. */
@@ -318,8 +407,13 @@ class PlaySim(
         if (phase != Phase.DROPBACK) return
         isRunPlay = true
         handOffPending = true
-        handOffIn = 0.12f
-        runReadAt = 0.3f
+        handOffIn = when {
+            set.run == RunConcept.DRAW -> 0.7f
+            set.underCenter -> 0.3f
+            else -> 0.12f
+        }
+        // A draw looks like a pass until the last moment.
+        runReadAt = if (set.run == RunConcept.DRAW) 0.75f else 0.3f
     }
 
     /** Aim target for an offset from the passer in yards, limited to the longest possible throw. */
@@ -327,7 +421,8 @@ class PlaySim(
         var tx = dx
         var ty = dy
         val d = hypot(tx, ty)
-        val max = (if (bullet) MAX_BULLET else MAX_THROW) * if (qb.inZone(Zone.BAZOOKA)) 1.25f else 1f
+        val max = (if (bullet) MAX_BULLET else MAX_THROW) * (if (qb.inZone(Zone.BAZOOKA)) 1.25f else 1f) *
+            (if (qb.has(Ability.CANNON)) 1.15f else 1f)
         if (d > max) { tx *= max / d; ty *= max / d }
         return (qb.x + tx) to (qb.y + ty)
     }
@@ -360,7 +455,8 @@ class PlaySim(
         ball.launch(
             tx + (rng.nextFloat() - 0.5f) * wobble * 2,
             ty + (rng.nextFloat() - 0.5f) * wobble * 2,
-            flightTime(dist) / if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f,
+            flightTime(dist) / (if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f) /
+                (if (qb.has(Ability.CANNON)) 1.08f else 1f),
             flightPeak(dist),
         )
         facts.thrown = true
@@ -381,6 +477,7 @@ class PlaySim(
     fun scramble() {
         if (phase != Phase.DROPBACK || !qb.upright) return
         runReadAt = elapsed
+        cutBackTo = null
         lane = bestLane(qb)
         giveBall(qb)
     }
@@ -426,6 +523,7 @@ class PlaySim(
     fun update(dt: Float) {
         clock += dt
         if (flashTime > 0f) flashTime -= dt
+        if (shoutTime > 0f) shoutTime -= dt
         if (flag != null) flagAge += dt
         if (phase == Phase.PRE_SNAP) {
             if (isSet) { fidget(dt); preSnapFouls(dt) } else hustle(dt)
@@ -468,17 +566,40 @@ class PlaySim(
     private fun updateHandOff(dt: Float) {
         if (!handOffPending || phase != Phase.DROPBACK) return
         handOffIn -= dt
-        runningBack.runTo(qb.x + 0.6f, qb.y, 1f, ease = false)
+        val draw = isRunPlay && set.run == RunConcept.DRAW && runReadAt > elapsed
+        // On a draw the back waits, as if in protection.
+        if (!(draw && handOffIn > 0.25f)) runningBack.runTo(qb.x + 0.6f, qb.y, 1f, ease = false)
         qb.face = if (runningBack.x < qb.x) -1 else 1
-        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.25f) {
+        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.6f) {
             handOffPending = false
             if (!runningBack.upright) return
-            lane = bestLane(runningBack)
+            startRun(runningBack)
             giveBall(runningBack)
         }
     }
 
-    /** The widest hole along the line. */
+    /** Picks the side of the called gap with more room. */
+    private fun startRun(runner: Actor) {
+        val run = set.run
+        fun room(y: Float) = actors.filter { !it.offense && it.upright }.minOf { it.distanceTo(los + 2f, y) } +
+            rng.nextFloat() * 2f
+        val side = when {
+            run == RunConcept.POWER -> if (receivers[3].y > mid) 1f else -1f
+            room(mid + run.gap) >= room(mid - run.gap) -> 1f
+            else -> -1f
+        }
+        val hole = mid + side * run.gap
+        runTime = 0f
+        if (run == RunConcept.COUNTER) {
+            lane = mid - side * run.gap
+            cutBackTo = hole
+        } else {
+            lane = hole
+            cutBackTo = null
+        }
+    }
+
+    /** The widest hole along the line, for a scrambling passer. */
     private fun bestLane(runner: Actor): Float = listOf(-10f, -4.5f, -1.5f, 1.5f, 4.5f, 10f)
         .map { mid + it }
         .maxByOrNull { y ->
@@ -494,6 +615,8 @@ class PlaySim(
         var sideways = 0f
         // Carrying the ball costs a step.
         var forward = c.speed * 0.93f
+        runTime += dt
+        cutBackTo?.let { if (runTime > 0.45f) { lane = it; cutBackTo = null } }
         val hole = lane
         if (hole != null && !juked && c.x < los + 1.5f) {
             sideways = ((hole - c.y) * 3f).coerceIn(-c.speed, c.speed)
@@ -505,8 +628,16 @@ class PlaySim(
             Move.TRUCK -> forward *= 1.08f
             else -> {}
         }
+        if (c.has(Ability.AFTERBURNER) && c.x > los + 8f) forward *= 1.07f
         c.wantX = forward
         c.wantY = sideways
+        c.chasing = steer != null
+        steer?.let { (dx, dy) ->
+            // The user has the wheel.
+            c.wantX = dx * c.speed * 0.93f
+            c.wantY = dy * c.speed * 0.93f
+            abandonLane()
+        }
         if (jukeTime > 0f) {
             jukeTime -= dt
             // A juke is a hard plant: it beats momentum.
@@ -551,7 +682,9 @@ class PlaySim(
                 else -> 0.15f
             } + (if (d.foe != null) 0.35f else 0f) + (if (c === runningBack) 0.05f else 0f) +
                 (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f +
-                c.player.stars * 0.07f - d.player.stars * 0.05f
+                c.player.stars * 0.07f - d.player.stars * 0.05f -
+                // Still gathering the catch, or facing the last man, who was coached to wrap up.
+                (if (c.stun > 0f) 0.12f else 0f) - (if (d.role == Role.S) 0.06f else 0f)
             if (phase == Phase.CARRY) {
                 if (c.has(Ability.BULLDOZER) && facts.shaken.isEmpty()) breakChance += 0.3f
                 if (c.has(Ability.LOW_CENTER) && diving) breakChance += 0.18f
@@ -587,7 +720,8 @@ class PlaySim(
     private fun tackle(c: Actor, d: Actor) {
         facts.tackler = d
         tackleFouls(c, d)
-        val spot = c.x + c.vx * 0.06f
+        val spot = c.x + c.vx * 0.06f +
+            if (c.offense && c.has(Ability.PILE_DRIVER) && c.x > los) 1.5f else 0f
         // Both bodies share the momentum of the hit.
         val mx = c.vx * 0.65f + d.vx * 0.35f
         val my = c.vy * 0.65f + d.vy * 0.35f
@@ -606,7 +740,8 @@ class PlaySim(
         hurt(d, 0.009f)
         when {
             !c.offense -> finish(PlayEnd.INTERCEPTION, spot, "INTERCEPTED!")
-            rng.nextFloat() < (if (d.has(Ability.BIG_HITTER)) 0.03f else 0.012f) -> {
+            rng.nextFloat() < (if (d.has(Ability.BIG_HITTER)) 0.03f else 0.012f) *
+                (if (d.has(Ability.STRIP_ARTIST)) 3f else 1f) * (if (c.has(Ability.GLUE_HANDS)) 0.25f else 1f) -> {
                 popLoose(c, mx, my)
                 finish(PlayEnd.FUMBLE, spot, "FUMBLE!")
             }

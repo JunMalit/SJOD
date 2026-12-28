@@ -7,7 +7,7 @@ package io.github.pixelgridiron.engine
 
 /** [chance] is the base risk of this particular bump. At most one man is hurt per play. */
 internal fun PlaySim.hurt(a: Actor, chance: Float) {
-    if (injury != null || injuryRisk <= 0f || !rosters.canInjure(a.slot)) return
+    if (injury != null || injuryRisk <= 0f || a.packaged || !rosters.canInjure(a.slot)) return
     val fragile = if (rosters.health(a.slot) == Health.LIMITED) 2f else 1f
     if (rng.nextFloat() >= chance * injuryRisk * fragile) return
     injury = rosters.injure(a.slot, rng)

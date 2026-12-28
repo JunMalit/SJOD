@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import io.github.pixelgridiron.engine.Act
 import io.github.pixelgridiron.engine.Actor
+import io.github.pixelgridiron.engine.Adjust
 import io.github.pixelgridiron.engine.FIELD_WIDTH
 import io.github.pixelgridiron.engine.Health
 import io.github.pixelgridiron.engine.Flag
@@ -99,7 +100,7 @@ class Renderer {
 
     private fun endZoneName(c: Canvas, name: String, x: Int) {
         name.forEachIndexed { i, ch ->
-            PixelFont.centered(c, paint, ch.toString(), x, FIELD_TOP + 24 + i * 18, CREAM, 3)
+            PixelFont.centered(c, paint, ch.toString(), x, FIELD_TOP + 40 + i * 18, CREAM, 3)
         }
     }
 
@@ -168,15 +169,29 @@ class Renderer {
     /** Which side of each man his number sat on last frame, so they don't flicker. */
     private val numberSide = IntArray(32) { -1 }
 
+    /**
+     * A jersey number waiting to be drawn. Numbers are painted at the screen's own resolution,
+     * so they can be smaller than a buffer pixel would allow. [x], [y], [size] are in buffer pixels.
+     */
+    private class Tag(val text: String, val x: Float, val y: Float, val size: Float, val tier: Tier,
+                      val active: Boolean, val alpha: Float)
+
+    private val tags = ArrayList<Tag>()
+    fun clearTags() = tags.clear()
+
     /** A small jersey number beside every man, moved around to stay out of the way. */
     private fun numbers(c: Canvas, sim: PlaySim, camera: Float, time: Float) {
+        tags.clear()
         val placed = ArrayList<IntArray>()
-        val bodies = sim.actors.map { intArrayOf(sx(it.x, camera) - 4, screenY(it.y) - 15, 9, 16) }
+        val feet = sim.actors.map { sx(it.x, camera) to screenY(it.y) }
+        val bodies = feet.map { (x, y) -> intArrayOf(x - 4, y - 15, 9, 16) }
         fun overlap(a: IntArray, b: IntArray): Int {
             val w = minOf(a[0] + a[2], b[0] + b[2]) - maxOf(a[0], b[0])
             val h = minOf(a[1] + a[3], b[1] + b[3]) - maxOf(a[1], b[1])
             return if (w > 0 && h > 0) w * h else 0
         }
+        // Before the snap they breathe in and out so the formation can be seen.
+        val fade = if (sim.phase == Phase.PRE_SNAP) 0.12f + 0.88f * (0.5f + 0.5f * sin(time * 2.1f)) else 1f
         // The men you are watching get first pick of the space.
         val order = sim.actors.indices.sortedBy {
             val a = sim.actors[it]
@@ -184,50 +199,79 @@ class Renderer {
         }
         for (i in order) {
             val a = sim.actors[i]
-            val x = sx(a.x, camera)
-            val y = screenY(a.y)
+            val (x, y) = feet[i]
             if (x < -10 || x > width + 10) continue
             val text = a.player.number.toString()
-            val w = PixelFont.width(text)
-            val below = intArrayOf(x - w / 2, y + 3)
-            val above = intArrayOf(x - w / 2, y - if (a.role == Role.TE) 25 else 23)
-            val spots = arrayOf(below, above, intArrayOf(x + 7, y - 9), intArrayOf(x - 7 - w, y - 9),
-                intArrayOf(x + 6, y + 2), intArrayOf(x - 6 - w, y + 2))
+            // Shrink in a crowd; linemen live in one.
+            val crowd = feet.indices.count {
+                it != i && kotlin.math.abs(feet[it].first - x) < 16 && kotlin.math.abs(feet[it].second - y) < 12
+            }
+            val line = a.role == Role.OL || a.role == Role.DL
+            val size = when {
+                crowd >= 3 -> 0.5f
+                crowd >= 2 || line -> 0.6f
+                else -> 0.74f
+            }
+            val w = kotlin.math.ceil(PixelFont.width(text) * size).toInt()
+            val h = kotlin.math.ceil(5 * size).toInt()
+            val below = intArrayOf(x - w / 2, y + 2)
+            val above = intArrayOf(x - w / 2, y - if (a.role == Role.TE) 23 else 21)
+            val spots = arrayOf(below, above, intArrayOf(x + 6, y - 8), intArrayOf(x - 6 - w, y - 8),
+                intArrayOf(x + 5, y + 1), intArrayOf(x - 5 - w, y + 1))
             var best = 0
             var bestCost = Int.MAX_VALUE
             spots.forEachIndexed { n, p ->
-                val r = intArrayOf(p[0] - 1, p[1] - 1, w + 2, 7)
+                val r = intArrayOf(p[0], p[1], w + 1, h + 1)
                 var cost = n * 2
-                placed.forEach { cost += overlap(r, it) * 6 }
+                placed.forEach { cost += overlap(r, it) * 8 }
                 bodies.forEachIndexed { j, b -> if (j != i) cost += overlap(r, b) }
-                if (p[1] + 5 > height || p[1] < FIELD_TOP - 8) cost += 500
-                if (n == numberSide[i]) cost -= 9
+                if (p[1] + h > height || p[1] < FIELD_TOP - 8) cost += 500
+                if (n == numberSide[i]) cost -= 7
                 if (cost < bestCost) { bestCost = cost; best = n }
             }
             numberSide[i] = best
             val (nx, ny) = spots[best]
-            placed.add(intArrayOf(nx - 1, ny - 1, w + 2, 7))
+            placed.add(intArrayOf(nx, ny, w + 1, h + 1))
             val news = sim.news.firstOrNull { it.slot == a.slot }
-            val flash = news != null && news.good && sim.overTime < FLASH && (time * 8).toInt() % 2 == 0
+            val flash = !a.packaged && news != null && news.good && sim.overTime < FLASH && (time * 8).toInt() % 2 == 0
+            val active = !a.packaged && a.player.zone != null && sim.rosters.zoneState(a.slot).active
+            tags.add(Tag(text, nx.toFloat(), ny.toFloat(), size, if (flash) Tier.STAR else a.player.tier,
+                active && !flash, fade))
+        }
+    }
+
+    /** Paints the numbers straight onto the screen, over the field and under the HUD. */
+    fun drawTags(c: Canvas, left: Float, top: Float, scale: Float, time: Float) {
+        for (t in tags) {
+            val px = Math.round(t.size * scale).coerceAtLeast(1)
+            val x = Math.round(left + t.x * scale)
+            val y = Math.round(top + t.y * scale)
+            fun alpha(color: Int) = (color and 0xFFFFFF) or (((color ushr 24) * t.alpha).toInt() shl 24)
+            fun put(dx: Int, dy: Int, color: Int) =
+                PixelFont.draw(c, paint, t.text, x + dx, y + dy, alpha(color), px)
+            fun glow(color: Int) {
+                val o = (px / 2).coerceAtLeast(1)
+                put(-o, 0, color); put(o, 0, color); put(0, -o, color); put(0, o, color)
+            }
             when {
-                flash -> number(c, text, nx, ny, Tier.STAR, time)
-                sim.rosters.zoneState(a.slot).active && a.player.zone != null -> electric(c, text, nx, ny, time)
-                else -> number(c, text, nx, ny, a.player.tier, time)
+                t.active -> { put(0, 0, 0xE0000000.toInt()); sparkle(c, t.text, x, y, px, time, t.alpha) }
+                t.tier == Tier.NORMAL -> { put(px / 2, px / 2, 0x30000000); put(0, 0, 0x78FFFFFF) }
+                t.tier == Tier.STAR -> { glow(0x40FFD21E); put(0, 0, 0x98FFFFFF.toInt()) }
+                else -> { glow(0x70FFD21E); put(0, 0, 0xC8000000.toInt()) }
             }
         }
     }
 
-    /** In The Zone: bright gold that crackles. */
-    private fun electric(c: Canvas, text: String, x: Int, y: Int, time: Float) {
+    /** In The Zone: little sparks crackling around the number. */
+    private fun sparkle(c: Canvas, text: String, x: Int, y: Int, px: Int, time: Float, alpha: Float) {
         val w = PixelFont.width(text)
-        fill(c, x - 2, y - 2, w + 4, 9, 0xD0FFD21E.toInt())
-        PixelFont.draw(c, paint, text, x, y, OUTLINE, 1)
         val beat = (time * 14f).toInt()
+        val a = (220 * alpha).toInt() shl 24
         for (i in 0..3) {
-            val along = (beat * 5 + i * 7).mod(w + 4)
-            val px = x - 2 + along
-            val py = if (i % 2 == 0) y - 3 - (beat + i) % 2 else y + 7 + (beat + i) % 2
-            fill(c, px, py, 1, 1, if ((beat + i) % 3 == 0) 0xFF8FE9FF.toInt() else CREAM)
+            val along = (beat * 5 + i * 7).mod(w + 2) - 1
+            val up = if (i % 2 == 0) -2 - (beat + i) % 2 else 6 + (beat + i) % 2
+            fill(c, x + along * px, y + up * px, px, px,
+                a or if ((beat + i) % 3 == 0) 0x8FE9FF else if ((beat + i) % 3 == 1) 0xFFD21E else 0xF4F1E8)
         }
     }
 
@@ -260,15 +304,17 @@ class Renderer {
     }
 
     /** Red: hurt. Yellow: back but limited. Green: toughed it out. */
-    fun cross(c: Canvas, x: Int, y: Int, health: Health) {
-        val color = when (health) {
+    fun cross(c: Canvas, x: Int, y: Int, health: Health, faint: Boolean = false) {
+        val solid = when (health) {
             Health.OUT -> RED
             Health.LIMITED -> FLAG_YELLOW
             Health.BACK -> GREEN
             Health.FINE -> return
         }
-        fill(c, x - 2, y - 4, 5, 9, OUTLINE)
-        fill(c, x - 4, y - 2, 9, 5, OUTLINE)
+        val color = if (faint) solid and 0x00FFFFFF or 0x70000000 else solid
+        val edge = if (faint) 0x501D1922 else OUTLINE
+        fill(c, x - 2, y - 4, 5, 9, edge)
+        fill(c, x - 4, y - 2, 9, 5, edge)
         fill(c, x - 1, y - 3, 3, 7, color)
         fill(c, x - 3, y - 1, 7, 3, color)
     }
@@ -290,9 +336,11 @@ class Renderer {
                 a.hurt -> Health.OUT
                 // A substitute is healthy.
                 sim.rosters.health(a.slot) == Health.OUT || sim.injury?.slot == a.slot -> Health.FINE
-                else -> sim.rosters.health(a.slot)
+                // Back from an injury: point him out until the ball is snapped, then get out of the way.
+                sim.phase == Phase.PRE_SNAP && a.slot in sim.rosters.returning -> sim.rosters.health(a.slot)
+                else -> Health.FINE
             }
-            cross(c, sx(a.x, camera), screenY(a.y) - if (a.hurt) 18 else 26, health)
+            cross(c, sx(a.x, camera), screenY(a.y) - if (a.hurt) 18 else 26, health, faint = !a.hurt)
         }
     }
 
@@ -303,13 +351,16 @@ class Renderer {
         fill(c, x + 6, y - 2, 3, 1, color); fill(c, x + 8, y - 1, 1, 3, color); fill(c, x + 6, y + 1, 3, 1, color)
     }
 
-    /** aim is the target point in field coordinates while the player is dragging. */
-    fun play(c: Canvas, sim: PlaySim, offense: Team, defense: Team, camera: Float,
+    /**
+     * Players go on [world] and everything that belongs on top of the numbers goes on [c].
+     * aim is the target point in field coordinates while the player is dragging.
+     */
+    fun play(world: Canvas, c: Canvas, sim: PlaySim, offense: Team, defense: Team, camera: Float,
              aim: Pair<Float, Float>?, time: Float, preview: Pair<Float, Float>? = null,
              tracker: Boolean = false) {
         val eligible = sim.phase == Phase.PRE_SNAP || sim.phase == Phase.DROPBACK || sim.phase == Phase.PASS
-        if (eligible) for (r in sim.receivers) ring(c, sx(r.x, camera), screenY(r.y), CREAM)
-        sim.carrier?.let { ring(c, sx(it.x, camera), screenY(it.y), GOLD) }
+        if (eligible) for (r in sim.receivers) ring(world, sx(r.x, camera), screenY(r.y), CREAM)
+        sim.carrier?.let { ring(world, sx(it.x, camera), screenY(it.y), GOLD) }
 
         if (sim.phase == Phase.PRE_SNAP) for (r in sim.receivers) {
             var fx = r.x
@@ -319,18 +370,23 @@ class Renderer {
                 for (i in 1..steps) {
                     val px = fx + (tx - fx) * i / steps
                     val py = fy + (ty - fy) * i / steps
-                    fill(c, sx(px, camera), screenY(py), 2, 1, GOLD)
+                    fill(world, sx(px, camera), screenY(py), 2, 1, GOLD)
                 }
                 fx = tx; fy = ty
             }
         }
 
-        for (a in sim.actors.sortedBy { it.y }) sprite(c, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
+        for (a in sim.actors.sortedBy { it.y }) sprite(world, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
 
         numbers(c, sim, camera, time)
         trackers(c, sim, camera, time, tracker)
         injuries(c, sim, offense, defense, camera)
         sim.flag?.let { flag(c, it, sim.flagAge, camera) }
+        if (sim.phase == Phase.PRE_SNAP && sim.shoutTime > 0f) {
+            val half = PixelFont.width(sim.shout) / 2
+            val x = sx(sim.qb.x, camera).coerceIn(half + 2, width - half - 2)
+            PixelFont.centered(c, paint, sim.shout, x, screenY(sim.qb.y) - 30, CREAM, 1)
+        }
 
         if (aim != null && sim.isBackward(aim.first)) {
             PixelFont.centered(c, paint, "SCRAMBLE", sx(sim.qb.x, camera), screenY(sim.qb.y) - 32, GOLD, 1)
@@ -365,6 +421,7 @@ class Renderer {
             val tumbling = sim.ball.tipped && (sim.ball.spin * 2).toInt() % 2 == 1
             val art = if (tumbling) Sprites.ballUpright else Sprites.ball
             c.drawBitmap(art, (x - art.width / 2).toFloat(), (y - lift - art.height / 2).toFloat(), sprites)
+            sim.adjust?.let { adjustArrow(c, x + 9, y - lift - 3, it) }
         }
     }
 
@@ -376,9 +433,10 @@ class Renderer {
     }
 
     /** The skill move stick. [dx], [dy] is how far the thumb has pushed it. */
-    fun joystick(c: Canvas, cx: Int, cy: Int, dx: Int, dy: Int, ready: Boolean, held: Float) {
+    fun joystick(c: Canvas, cx: Int, cy: Int, dx: Int, dy: Int, ready: Boolean, held: Float,
+                 running: Boolean, time: Float) {
         disc(c, cx, cy, JOY_RADIUS, 0x901D1922.toInt())
-        disc(c, cx, cy, JOY_RADIUS - 2, 0x902C3E6B.toInt())
+        disc(c, cx, cy, JOY_RADIUS - 2, if (running) 0x903F7A45.toInt() else 0x902C3E6B.toInt())
         // Arrow ticks for the three flicks.
         val tick = 0xC0F4F1E8.toInt()
         for (i in 0..2) {
@@ -387,11 +445,27 @@ class Renderer {
             fill(c, cx - i, cy - JOY_RADIUS + 4 + i, i * 2 + 1, 1, tick)
             fill(c, cx - i, cy + JOY_RADIUS - 4 - i, i * 2 + 1, 1, tick)
         }
+        // A circle draws itself around the stick as the hold takes; closed means free movement.
+        val sweep = if (running) 1f else if (held > 0.25f) ((held - 0.25f) / 0.75f).coerceAtMost(1f) else 0f
+        for (i in 0 until (sweep * 48).toInt()) {
+            val a = i / 48f * 6.2832f - 1.5708f
+            val r = JOY_RADIUS + 3
+            fill(c, cx + Math.round(kotlin.math.cos(a) * r) - 1, cy + Math.round(sin(a) * r) - 1, 2, 2,
+                if (running && (i + (time * 24f).toInt()) % 12 < 3) CREAM else GOLD)
+        }
         disc(c, cx + dx, cy + dy, 9, OUTLINE)
-        disc(c, cx + dx, cy + dy, 8, if (ready) GOLD else GREY)
+        disc(c, cx + dx, cy + dy, 8, if (running) GREEN else if (ready) GOLD else GREY)
         fill(c, cx + dx - 4, cy + dy - 5, 6, 1, 0x80FFFFFF.toInt())
-        // Fills up while holding for a lateral.
-        if (held > 0f) fill(c, cx + dx - 6, cy + dy - 1, Math.round(13 * held.coerceAtMost(1f)), 3, OUTLINE)
+    }
+
+    /** A faint arrow beside a pass in flight shows what the receiver was told. */
+    private fun adjustArrow(c: Canvas, x: Int, y: Int, adjust: Adjust) {
+        val color = 0x90F4F1E8.toInt()
+        for (i in 0..3) when (adjust) {
+            Adjust.AGGRESSIVE -> fill(c, x - i, y + i, i * 2 + 1, 1, color)
+            Adjust.POSSESSION -> fill(c, x - i, y + 3 - i, i * 2 + 1, 1, color)
+            Adjust.RUN_AFTER -> fill(c, x - 3 + i, y + 2 - i, 1, i * 2 + 1, color)
+        }
     }
 
     /** The yellow flag arcs in from the sideline and stays where it lands. */

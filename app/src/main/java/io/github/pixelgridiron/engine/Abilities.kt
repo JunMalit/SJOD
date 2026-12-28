@@ -25,7 +25,21 @@ enum class Ability(val label: String, val blurb: String, vararg val roles: Role)
     BATTERING_RAM("BATTERING RAM", "DEADLIER TRUCK", Role.RB, Role.TE),
     HURDLER("HURDLER", "HURDLES WITHOUT SLOWING DOWN", Role.RB, Role.WR),
     IRON_ARM("IRON ARM", "DEADLIER STIFF ARM", Role.RB, Role.TE, Role.QB),
-    ESCAPE_ARTIST("ESCAPE ARTIST", "EVERY SKILL MOVE WORKS BETTER", Role.QB);
+    ESCAPE_ARTIST("ESCAPE ARTIST", "EVERY SKILL MOVE WORKS BETTER", Role.QB),
+    CANNON("CANNON ARM", "LONGER, FASTER DEEP BALLS", Role.QB),
+    NO_LOOK("NO LOOK", "DEFENSE BREAKS ON HIS THROWS LATE", Role.QB),
+    PITCH_PERFECT("PITCH PERFECT", "LATERALS RARELY GO WRONG", Role.QB, Role.RB, Role.WR),
+    AFTERBURNER("AFTERBURNER", "EXTRA GEAR 8 YARDS DOWNFIELD", Role.RB, Role.WR),
+    PILE_DRIVER("PILE DRIVER", "ALWAYS FALLS FORWARD", Role.RB, Role.TE),
+    GLUE_HANDS("GLUE HANDS", "ALMOST NEVER FUMBLES", Role.RB, Role.TE, Role.WR),
+    CIRCUS_CATCH("CIRCUS CATCH", "DIVING CATCHES COME EASY", Role.WR, Role.TE),
+    TOE_DRAG("TOE DRAG", "KEEPS HIS FEET IN AT THE SIDELINE", Role.WR),
+    HIGH_POINT("HIGH POINT", "WINS MORE JUMP BALLS", Role.WR),
+    BULL_RUSH("BULL RUSH", "WALKS BLOCKERS BACKWARD", Role.DL),
+    STRIP_ARTIST("STRIP ARTIST", "PUNCHES THE BALL OUT", Role.DL, Role.LB, Role.CB),
+    HIT_STICK("HIT STICK", "BIG HITS JAR PASSES LOOSE", Role.LB, Role.S),
+    CLOSER("CLOSER", "FASTER CHASING THE BALL CARRIER", Role.LB, Role.CB, Role.S),
+    PRESS_KING("PRESS KING", "JAMS RECEIVERS AT THE LINE", Role.CB);
 
     companion object {
         fun pool(role: Role) = values().filter { role in it.roles }
@@ -96,6 +110,7 @@ internal fun PlaySim.resolveZones(end: PlayEnd, spot: Float) {
     val caught = f.catcher != null && !picked && end != PlayEnd.INCOMPLETE
     val rush = isRunPlay && !f.thrown
     for (a in actors) {
+        if (a.packaged) continue
         val zone = a.player.zone ?: continue
         val state = rosters.zoneState(a.slot)
         var up = false
