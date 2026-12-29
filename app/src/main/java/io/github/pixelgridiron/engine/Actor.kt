@@ -93,6 +93,15 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
     // assignments
     var route: List<Pair<Float, Float>> = emptyList()
     var routeIndex = 0
+    /** Turns into a blocker once the route is run. */
+    var blocksAfterRoute = false
+    /** Where a lineman releases to on a screen, and when. */
+    var slip: Pair<Float, Float>? = null
+    var slipAfter = 0f
+    var slipped = false
+    /** Seconds left walling a defender off from the hole, and to which side. */
+    var seal = 0f
+    var sealSide = 1f
     /** A route that ends by sitting down in space instead of running on. */
     var checkdown = false
     var mark: Actor? = null
@@ -114,7 +123,7 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
     /** x, y, vx, vy as they were [seconds] ago (assumes 60 steps a second). */
     fun past(seconds: Float): FloatArray {
         if (steps == 0) return floatArrayOf(x, y, vx, vy)
-        val back = (seconds * 60f).toInt().coerceIn(0, min(steps, TRAIL) - 1)
+        val back = (seconds * 60f / PlaySim.PACE).toInt().coerceIn(0, min(steps, TRAIL) - 1)
         val i = (steps - 1 - back) % TRAIL * 4
         return floatArrayOf(trail[i], trail[i + 1], trail[i + 2], trail[i + 3])
     }
@@ -232,6 +241,6 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
     }
 
     private companion object {
-        const val TRAIL = 32
+        const val TRAIL = 48
     }
 }

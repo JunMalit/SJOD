@@ -77,10 +77,6 @@ class PlaySim(
     /** The offensive set, which also decides the run that goes with it. */
     lateinit var set: Formation
         private set
-    /** Counter runs start the wrong way and cut back. */
-    private var cutBackTo: Float? = null
-    private var runTime = 0f
-
     private var clock = 0f
     private var jukeTime = 0f
     private var jukeDir = 0f
@@ -123,7 +119,7 @@ class PlaySim(
      * Returns false if nothing could be yelled.
      */
     fun hardCount(stale: Int): Boolean {
-        if (phase != Phase.PRE_SNAP || !isSet || jumper != null || shoutTime > 0.3f) return false
+        if (phase != Phase.PRE_SNAP || !isSet || motioning || jumper != null || shoutTime > 0.3f) return false
         val words = if (silly) listOf("HUT 1!", "HUT 2!", "WHO LET THE DOGS OUT?")
             else listOf("SET HUT!", "TURBO SET!", "SOMEBODY JUMP OFFSIDES, DAMN!")
         shout = words[minOf(counts, 2)]
@@ -160,7 +156,29 @@ class PlaySim(
         private set
     /** Where the back lines up. */
     var formation = ""
+        internal set
+    /** The designed play on top of the formation. */
+    var call = PlayCall.BASE
+        internal set
+    /** The run this play carries. */
+    val run: RunConcept get() = call.run ?: set.run
+    internal var runSide = 1f
+    /** Waypoints of the designed run, drawn before the snap and followed after it. */
+    var runPath: List<Pair<Float, Float>> = emptyList()
+        internal set
+    var jetPath: List<Pair<Float, Float>> = emptyList()
+        internal set
+    lateinit var jetMan: Actor
+        internal set
+    internal var jetDir = 1f
+    /** Pre-snap jet motion is under way. */
+    var motioning = false
         private set
+    /** The jet man takes the ball; otherwise his motion is a fake. */
+    private var jetTakes = false
+    private var following: List<Pair<Float, Float>> = emptyList()
+    private var pathStep = 0
+    internal var gapOpen = false
     /** Flat, fast throws instead of lobs. */
     var bullet = false
     /** Call before the snap: the quarterback fakes a handoff on a pass. */
@@ -277,7 +295,7 @@ class PlaySim(
 
     /** Picks a fresh formation and routes. Also used by the audible button. */
     fun newRoutes() {
-        if (phase != Phase.PRE_SNAP || !isSet) return
+        if (phase != Phase.PRE_SNAP || !isSet || motioning) return
         newFormation()
         for (r in receivers) {
             val inward = if (r.y < mid) 1f else -1f
@@ -312,6 +330,7 @@ class PlaySim(
             r.routeIndex = 0
             r.checkdown = sits
         }
+        dressPlay()
     }
 
     private fun newFormation() {
@@ -320,7 +339,6 @@ class PlaySim(
         var next = pool[rng.nextInt(pool.size)]
         if (::set.isInitialized) while (next === set) next = pool[rng.nextInt(pool.size)]
         set = next
-        formation = "${next.label} - ${next.run.label}"
 
         fun place(a: Actor, x: Float, y: Float) {
             a.x = x.coerceIn(-9f, GOAL + 9f)
@@ -414,7 +432,7 @@ class PlaySim(
     }
 
     fun snap() {
-        if (phase == Phase.PRE_SNAP && isSet) {
+        if (phase == Phase.PRE_SNAP && isSet && !motioning) {
             // The marker on a returning player has done its job.
             rosters.returning.clear()
             shoutTime = 0f
@@ -424,18 +442,50 @@ class PlaySim(
 
     /** Snaps and hands the ball to the running back. */
     fun runPlay() {
-        if (phase != Phase.PRE_SNAP || !isSet) return
+        if (phase != Phase.PRE_SNAP || !isSet || motioning) return
+        if (call == PlayCall.JET) { startJet(false); return }
         snap()
         if (phase != Phase.DROPBACK) return
+        beginRun()
+    }
+
+    /** Sends the jet man in motion; the ball is snapped as he passes the center. */
+    fun startJet(toJetMan: Boolean) {
+        if (phase != Phase.PRE_SNAP || !isSet || motioning || call != PlayCall.JET) return
+        motioning = true
+        jetTakes = toJetMan
+        shoutTime = 0f
+    }
+
+    private fun motion(dt: Float) {
+        val m = jetMan
+        val before = m.y
+        m.chasing = true
+        m.wantX = (los - 2.2f - m.x) * 2f
+        m.wantY = jetDir * m.speed * 0.95f
+        m.step(dt)
+        // His man travels with him.
+        for (d in actors) if (d.mark === m) d.y += (m.y - before) * 0.8f
+        if ((m.y - mid) * jetDir < -0.5f) return
+        motioning = false
+        snap()
+        if (phase == Phase.DROPBACK) beginRun()
+    }
+
+    private fun beginRun() {
+        val jet = call == PlayCall.JET
         isRunPlay = true
         handOffPending = true
         handOffIn = when {
-            set.run == RunConcept.DRAW -> 0.7f
+            jet && jetTakes -> 0.05f
+            run.pitch -> 0.3f
+            run == RunConcept.DRAW -> 0.7f
             set.underCenter -> 0.3f
             else -> 0.12f
         }
-        // A draw looks like a pass until the last moment.
-        runReadAt = if (set.run == RunConcept.DRAW) 0.75f else 0.3f
+        // A draw looks like a pass until the last moment, and a fake jet holds them too.
+        runReadAt = if (run == RunConcept.DRAW) 0.75f else if (jet && !jetTakes) 0.6f else 0.3f
+        openHole()
     }
 
     /** Aim target for an offset from the passer in yards, limited to the longest possible throw. */
@@ -479,8 +529,6 @@ class PlaySim(
         return Shake(far, nerves, pace * pace * onTheRun)
     }
 
-    /** Stick toggle: run flat out in the pocket instead of walking. */
-    var qbSprint = false
     /** Once the user moves the passer, he goes only where he is told. */
     internal var userQb = false
 
@@ -533,14 +581,16 @@ class PlaySim(
         handOffPending = true
         handOffIn = 0.08f
         runReadAt = elapsed
+        openHole()
     }
 
     /** The quarterback tucks the ball and runs. */
     fun scramble() {
         if (phase != Phase.DROPBACK || !qb.upright) return
         runReadAt = elapsed
-        cutBackTo = null
         lane = bestLane(qb)
+        following = emptyList()
+        qb.accel = 20f + qb.agility * 8f
         giveBall(qb)
     }
 
@@ -587,16 +637,22 @@ class PlaySim(
         flashTime = 1f
     }
 
-    fun update(dt: Float) {
-        clock += dt
-        if (flashTime > 0f) flashTime -= dt
-        if (shoutTime > 0f) shoutTime -= dt
-        if (flag != null) flagAge += dt
+    fun update(realDt: Float) {
+        // Everything on the field moves at [PACE]; call-outs and whistles keep real time.
+        val dt = realDt * PACE
+        clock += realDt
+        if (flashTime > 0f) flashTime -= realDt
+        if (shoutTime > 0f) shoutTime -= realDt
+        if (flag != null) flagAge += realDt
         if (phase == Phase.PRE_SNAP) {
-            if (isSet) { fidget(dt); preSnapFouls(dt) } else hustle(dt)
+            if (isSet) {
+                fidget(realDt)
+                preSnapFouls(realDt)
+                if (motioning && phase == Phase.PRE_SNAP) motion(dt)
+            } else hustle(realDt * 0.85f)
             return
         }
-        if (phase == Phase.OVER) { aftermath(dt); return }
+        if (phase == Phase.OVER) { aftermath(realDt); return }
         elapsed += dt
         if (immune > 0f) immune -= dt
         if (moveCooldown > 0f) moveCooldown -= dt
@@ -620,7 +676,7 @@ class PlaySim(
     /** Players don't stand like statues while waiting for the snap. */
     private fun fidget(dt: Float) {
         actors.forEachIndexed { i, a ->
-            if (a.offense || a.role == Role.DL || a === jumper) return@forEachIndexed
+            if (a.offense || a.role == Role.DL || a === jumper || motioning && a.mark === jetMan) return@forEachIndexed
             val sway = sin(clock * (1.3f + i % 3 * 0.4f) + i * 2f)
             a.wantX = 0f
             a.wantY = if (abs(sway) > 0.75f) sway * 0.9f else 0f
@@ -634,36 +690,28 @@ class PlaySim(
     private fun updateHandOff(dt: Float) {
         if (!handOffPending || phase != Phase.DROPBACK) return
         handOffIn -= dt
-        val draw = isRunPlay && set.run == RunConcept.DRAW && runReadAt > elapsed
+        val jet = call == PlayCall.JET && jetTakes
+        val toss = jet || run.pitch
+        val man = if (jet) jetMan else runningBack
+        val draw = isRunPlay && run == RunConcept.DRAW && runReadAt > elapsed
         // On a draw the back waits, as if in protection.
-        if (!(draw && handOffIn > 0.25f)) runningBack.runTo(qb.x + 0.6f, qb.y, 1f, ease = false)
-        qb.face = if (runningBack.x < qb.x) -1 else 1
-        if (handOffIn < 0f && qb.distanceTo(runningBack) < 2.2f || handOffIn < -0.6f) {
+        if (toss) {
+            val to = (if (jet) jetPath else runPath).first()
+            man.chasing = true
+            man.runTo(to.first, to.second, 1f, ease = false)
+        } else if (!(draw && handOffIn > 0.25f)) man.runTo(qb.x + 0.6f, qb.y, 1f, ease = false)
+        qb.face = if (man.x < qb.x) -1 else 1
+        if (toss && handOffIn < 0f || !toss && (handOffIn < 0f && qb.distanceTo(man) < 2.2f || handOffIn < -0.6f)) {
             handOffPending = false
-            if (!runningBack.upright) return
-            startRun(runningBack)
-            giveBall(runningBack)
-        }
-    }
-
-    /** Picks the side of the called gap with more room. */
-    private fun startRun(runner: Actor) {
-        val run = set.run
-        fun room(y: Float) = actors.filter { !it.offense && it.upright }.minOf { it.distanceTo(los + 2f, y) } +
-            rng.nextFloat() * 2f
-        val side = when {
-            run == RunConcept.POWER -> if (receivers[3].y > mid) 1f else -1f
-            room(mid + run.gap) >= room(mid - run.gap) -> 1f
-            else -> -1f
-        }
-        val hole = mid + side * run.gap
-        runTime = 0f
-        if (run == RunConcept.COUNTER) {
-            lane = mid - side * run.gap
-            cutBackTo = hole
-        } else {
-            lane = hole
-            cutBackTo = null
+            if (!man.upright) return
+            if (toss) {
+                lateralFrom = qb.x to qb.y
+                lateralTime = LATERAL_SECONDS
+                qb.throwPose = 0.25f
+            }
+            following = if (jet) jetPath else runPath
+            pathStep = 0
+            giveBall(man)
         }
     }
 
@@ -681,10 +729,8 @@ class PlaySim(
         ball.hold(c)
         if (!c.offense) { returnKick(c); return }
         var sideways = 0f
-        // Carrying the ball costs a step.
-        var forward = c.speed * 0.9f
-        runTime += dt
-        cutBackTo?.let { if (runTime > 0.45f) { lane = it; cutBackTo = null } }
+        // Carrying the ball costs a step, except for a passer who has taken off.
+        var forward = c.speed * if (c === qb) 1f else 0.9f
         val hole = lane
         if (hole != null && !juked && c.x < los + 1.5f) {
             sideways = ((hole - c.y) * 3f).coerceIn(-c.speed, c.speed)
@@ -699,11 +745,35 @@ class PlaySim(
         if (c.has(Ability.AFTERBURNER) && c.x > los + 8f) forward *= 1.07f
         c.wantX = forward
         c.wantY = sideways
-        c.chasing = steer != null
+        // Designed runs follow the drawn line until the user takes over.
+        var onPath = false
+        if (!juked && c.move != Move.SPIN) {
+            var to = following.getOrNull(pathStep)
+            while (to != null && (c.x >= to.first - 0.3f || c.distanceTo(to.first, to.second) < 1f))
+                to = following.getOrNull(++pathStep)
+            if (to != null) {
+                val d = c.distanceTo(to.first, to.second)
+                c.wantX = (to.first - c.x) / d * forward
+                c.wantY = (to.second - c.y) / d * forward
+                onPath = true
+            }
+        }
+        // Past the designed line a good back slides off the man in his way.
+        if (isRunPlay && !onPath && !juked && c === carrier && steer == null) {
+            actors.filter { !it.offense && it.upright && it.foe == null && it.x > c.x && it.distanceTo(c) < 4.5f }
+                .minByOrNull { it.distanceTo(c) }?.let {
+                    c.wantY = (if (it.y > c.y) -1f else 1f) * c.speed * (0.25f + c.awareness * 0.4f)
+                    c.wantX = forward * 0.9f
+                }
+        }
+        c.chasing = steer != null || onPath
         steer?.let { (dx, dy) ->
-            // The user has the wheel.
-            c.wantX = dx * c.speed * 0.95f
-            c.wantY = dy * c.speed * 0.95f
+            // The user has the wheel. A passer on the run is always flat out.
+            var k = c.speed * 0.95f
+            val push = hypot(dx, dy)
+            if (c === qb) k = if (push > 0.01f) c.speed / push else 0f
+            c.wantX = dx * k
+            c.wantY = dy * k
             abandonLane()
         }
         if (jukeTime > 0f) {
@@ -738,15 +808,27 @@ class PlaySim(
         for (d in actors) {
             if (d.offense == c.offense || d.stun > 0f || d.act == Act.DOWN) continue
             val diving = d.act == Act.DIVE
+            // A diving man adjusts his aim at the legs as he goes.
+            if (diving && d.foe == null) {
+                val len = d.distanceTo(c)
+                val v = hypot(d.vx, d.vy)
+                if (len in 0.1f..4f) {
+                    val k = (dt * 7f).coerceAtMost(1f)
+                    d.vx += ((c.x - d.x) / len * v - d.vx) * k
+                    d.vy += ((c.y - d.y) / len * v - d.vy) * k
+                }
+            }
             val dist = d.distanceTo(c)
+            val behind = d.x < c.x - 0.3f == c.offense
             if (d.foe != null) {
+                if ((d.foe?.seal ?: 0f) > 0f) continue
                 // A blocked man can still reach out as the runner goes by.
-                if (dist > 1.1f || rng.nextFloat() > dt * 1.2f) continue
-            } else if (dist > if (diving) 1.3f else 1.05f) continue
+                if (dist > 1.1f || rng.nextFloat() > dt * (if (isRunPlay) 0.5f else 1.2f)) continue
+            } else if (dist > if (diving) 1.8f else if (behind) 1.3f else 1.05f) continue
             if (phase == Phase.CARRY && immune > 0f) { d.knockDown(0.8f); continue }
             var breakChance = when {
                 phase != Phase.CARRY -> 0.06f
-                c.offense -> (if (diving) 0.18f else 0.11f) / skill
+                c.offense -> (if (diving) 0.04f else if (behind) 0.06f else 0.11f) / skill
                 else -> 0.15f
             } + (if (d.foe != null) 0.35f else 0f) + (if (c === runningBack) 0.05f else 0f) +
                 (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f +
@@ -755,7 +837,7 @@ class PlaySim(
                 (if (c.stun > 0f) 0.12f else 0f) - (if (d.role == Role.S) 0.06f else 0f)
             if (phase == Phase.CARRY) {
                 if (c.has(Ability.BULLDOZER) && facts.shaken.isEmpty()) breakChance += 0.3f
-                if (c.has(Ability.LOW_CENTER) && diving) breakChance += 0.18f
+                if (c.has(Ability.LOW_CENTER) && diving) breakChance += 0.1f
                 if (d.has(Ability.BIG_HITTER)) breakChance -= 0.12f
                 if (d.inZone(Zone.HEAT_SEEKER)) breakChance -= 0.3f
                 // One man alone can't stop a freight train.
@@ -763,7 +845,8 @@ class PlaySim(
                     actors.count { it.offense != c.offense && it.upright && it.distanceTo(c) < 2.2f } <= 1)
                     breakChance = 0.9f
             }
-            val move = if (phase == Phase.CARRY && !moveSpent) c.move else null
+            // A spin does nothing against a dive or a man running him down.
+            val move = if (phase == Phase.CARRY && !moveSpent && !(c.move == Move.SPIN && (diving || behind))) c.move else null
             if (move != null) {
                 breakChance = moveOdds(c, d, breakChance)
                 moveSpent = true
@@ -865,11 +948,14 @@ class PlaySim(
 
     companion object {
         const val ANNOUNCE_AT = 1.8f
+        /** Speed of the whole field: 10 yards at a sprint takes about two and a half seconds. */
+        const val PACE = 0.68f
         const val LATERAL_SECONDS = 0.25f
     }
 
-    private fun aftermath(dt: Float) {
-        overTime += dt
+    private fun aftermath(realDt: Float) {
+        val dt = realDt * PACE
+        overTime += realDt
         deadBallFouls()
         settle(dt)
         penaltyShow()

@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.16: exhibition matches with all 32 cities
+## Version 0.18: exhibition matches with all 32 cities
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
@@ -11,7 +11,9 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 ## Controls
 | Action | Input |
 |---|---|
-| Run play | Tap the running back before the snap |
+| Run play | Tap the running back before the snap (he follows the green line) |
+| Jet touch pass | On a JET call, tap the motion receiver; tap the back instead to fake it |
+| Walk / sprint | Push the stick inside the ring to walk, drag past it to sprint |
 | Pass | Drag from the quarterback (snaps the ball), pull back to aim, release |
 | Scramble | Release a throw aimed backwards |
 | Hard count | Tap the center before the snap |
@@ -24,7 +26,7 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 | Dive / stiff arm | Swipe forward / back while running |
 | Skill stick | Flick up or down to spin, ahead to truck, back to hurdle |
 | Stiff arm / free run | Tap the stick / drag and keep holding, then steer |
-| Move the passer | Drag the stick in the pocket; tap it to switch walk and sprint |
+| Move the passer | Drag the stick in the pocket |
 | Lateral | Tap a teammate behind the ball carrier |
 | Coach the catch | With the pass in the air, swipe up (attack), ahead (run) or down (secure) |
 | Kick | Tap to lock aim, tap to lock power |
@@ -46,6 +48,8 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/Brains.kt` - how the 22 players think
 - `engine/Blocking.kt` - line battles and downfield blocks
 - `engine/BallPlay.kt` - catches, coverage, pass breakups, interceptions
+- `engine/Playbook.kt` - screens, jet, pitches, block-after-route calls and run holes
+- `engine/Season.kt`, `ui/SeasonScreens.kt` - season mode placeholders
 - `engine/Schemes.kt` - offensive formations, run concepts and defensive coverages
 - `engine/League.kt` - the 32 clubs, their numbers and ratings
 - `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics

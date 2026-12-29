@@ -16,6 +16,7 @@ internal fun PlaySim.think(dt: Float) {
         a.chasing = c != null
         when {
             // Linemen already locked up are moved by the block itself.
+            a.offense && slipOut(a) -> {}
             a.foe != null -> {}
             ball.inAir && goForBall(a, dt) -> {}
             c != null && c.offense != a.offense -> pursue(a, c, dt)
@@ -30,7 +31,7 @@ internal fun PlaySim.think(dt: Float) {
 private fun PlaySim.goForBall(a: Actor, dt: Float): Boolean {
     if (!ball.live) return false
     val eligible = if (a.offense) a in receivers else a.role != Role.DL
-    if (!eligible || !sees(a)) return false
+    if (!eligible || a.blocksAfterRoute || !sees(a)) return false
     val (lx, ly, t) = ball.landing()
     val dist = a.distanceTo(lx, ly)
     val range = if (ball.tipped) 8f else if (a.offense) 11f else 14f
@@ -69,10 +70,11 @@ private fun PlaySim.offenseBeforeThrow(a: Actor) {
         a === qb -> pocket(a)
         a.role == Role.OL -> protect(a)
         a === runningBack && isRunPlay -> {}
+        call == PlayCall.JET && a === jetMan && isRunPlay && elapsed < 1f -> jetPath.getOrNull(1)?.let { a.runTo(it.first, it.second, 1f, ease = false) }
         a === runningBack && faking -> a.runTo(los - 1f, mid, 0.9f, ease = false)
         // On a run call the receivers stalk block.
         isRunPlay -> blockNearest(a)
-        a === runningBack && elapsed < 2.2f && pickUpBlitz(a) -> {}
+        a === runningBack && elapsed < 2.2f && call != PlayCall.RB_SCREEN && pickUpBlitz(a) -> {}
         else -> runRoute(a)
     }
 }
@@ -84,7 +86,8 @@ private fun PlaySim.pocket(q: Actor) {
     val stick = steer
     if (stick != null) userQb = true
     if (userQb && !handOffPending) {
-        val pace = q.speed * if (qbSprint) 1f else 0.5f
+        // The stick's own length says walk or sprint.
+        val pace = q.speed
         q.wantX = (stick?.first ?: 0f) * pace
         q.wantY = (stick?.second ?: 0f) * pace
         // Pulling up from a sprint takes a few steps.
@@ -92,6 +95,7 @@ private fun PlaySim.pocket(q: Actor) {
         q.accel = if (braking) 9f else 20f + q.agility * 8f
         return
     }
+    if (handOffPending && (run.pitch || call == PlayCall.JET)) return
     if (handOffPending && set.underCenter) {
         // Turn and run the ball back to the deep man.
         q.runTo(los - 4.8f, mid, 0.85f)
@@ -147,6 +151,7 @@ private fun PlaySim.runRoute(r: Actor) {
         r.face = -1
         return
     }
+    if (r.blocksAfterRoute) { blockNearest(r); return }
     getOpen(r)
 }
 
@@ -199,7 +204,7 @@ private fun PlaySim.rush(d: Actor, target: Actor) {
         tx = d.x - 2f
     }
     d.runTo(tx, ty, 1f, ease = false)
-    if (d.free && d.distanceTo(target) in 1.3f..2.6f && rng.nextFloat() < 0.02f * d.aggression)
+    if (d.free && d.distanceTo(target) in 1.3f..2.6f && rng.nextFloat() < 0.02f * PlaySim.PACE * d.aggression)
         d.diveAt(target.x + target.vx * 0.2f, target.y + target.vy * 0.2f)
 }
 
@@ -279,7 +284,13 @@ private fun interceptTime(px: Float, py: Float, vx: Float, vy: Float, s: Float):
 /** Chase the ball carrier at an angle that cuts him off, and dive when he is getting away. */
 private fun PlaySim.pursue(d: Actor, c: Actor, dt: Float) {
     // Linebackers have to see through the fake before they commit.
-    val wait = d.reaction / skill + if (isRunPlay && d.role == Role.LB) 0.2f else 0f
+    // A screen takes the second level by surprise.
+    val screen = call == PlayCall.BUBBLE || call == PlayCall.TUNNEL || call == PlayCall.RB_SCREEN || call == PlayCall.TE_SCREEN
+    val wait = d.reaction / skill + if (!isRunPlay) (if (screen) 0.55f else 0f) else when (d.role) {
+        Role.LB -> (if (gapOpen) 0.5f else 0.3f) + if (run.gap >= 10f) 0.35f else 0f
+        Role.CB, Role.S -> if (run.gap >= 10f) 0.85f else 0.55f
+        else -> 0f
+    }
     if (runReadAt >= 0f && elapsed - runReadAt < wait && d.role != Role.DL) {
         d.wantX = d.vx; d.wantY = d.vy
         return

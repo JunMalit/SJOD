@@ -29,6 +29,7 @@ import io.github.pixelgridiron.engine.lateralTo
 import io.github.pixelgridiron.engine.Adjust
 import io.github.pixelgridiron.engine.skillMove
 import io.github.pixelgridiron.engine.Phase
+import io.github.pixelgridiron.engine.PlayCall
 import io.github.pixelgridiron.engine.PlaySim
 import io.github.pixelgridiron.engine.Player
 import io.github.pixelgridiron.engine.Rosters
@@ -38,7 +39,7 @@ import io.github.pixelgridiron.engine.Side
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED, COACH, ROSTER, STARS, TEAMS }
+private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED, COACH, ROSTER, STARS, TEAMS, SEASON }
 
 private class Button(val x: Int, val y: Int, val w: Int, val h: Int, val label: String, val action: () -> Unit) {
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
@@ -56,7 +57,6 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var hardCounts = 0
     private var countQuarter = 0
     private var bigPlay = false
-    private var seasonNote = false
     /** Field and players. */
     private var world: Bitmap = Bitmap.createBitmap(360, 200, Bitmap.Config.ARGB_8888)
     private var worldCanvas = Canvas(world)
@@ -69,6 +69,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var scale = 1f
 
     private var screen = Screen.MENU
+    private val season = SeasonScreens(renderer,
+        { c, cx, y, w, label, h, action -> button(c, cx, y, w, label, h, action) }) { screen = Screen.MENU }
+    private var lastDragX = 0f
     private var pausedFrom = Screen.PLAY
     private var quarterMinutes = 2
     private var difficulty = Difficulty.NORMAL
@@ -96,6 +99,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var joyDx = 0f
     private var joyDy = 0f
     private var joyHeld = 0f
+    /** How far the finger is from the middle of the stick. */
+    private var joyRaw = 0f
     /** Time since the thumb left the center, and the furthest it got. */
     private var joyAway = 0f
     private var joyPeakX = 0f
@@ -144,6 +149,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     fun back(): Boolean {
         when (screen) {
             Screen.MENU -> return false
+            Screen.SEASON -> if (!season.back()) screen = Screen.MENU
             Screen.HELP, Screen.FINAL, Screen.TEAMS -> screen = Screen.MENU
             Screen.PAUSED -> screen = pausedFrom
             Screen.COACH -> screen = Screen.PLAY
@@ -371,7 +377,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 if (play.isSet) hintTime += dt
                 // A beat before the clock starts to drain, to think about a timeout.
                 if (lineUpTime > 1f) match.preSnapTick(dt, !play.isSet)
-                if (match.awaitingConversion) return
+                if (match.awaitingConversion || play.motioning) return
                 playClock -= dt
                 if (playClock <= 0f) {
                     val late = Flag(Foul.DELAY, true, play.qb.player.number, match.los, 26f)
@@ -421,9 +427,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 dim(c)
                 title(c, "SOMEBODY JUMP", 14, 3)
                 title(c, "OFFSIDES, DAMN!", 34, 3)
-                if (seasonNote) title(c, "SEASON MODE IS COMING SOON", 53, 1, CREAM)
-                button(c, mid, 62, 130, "EXHIBITION MATCH", 22) { seasonNote = false; screen = Screen.TEAMS }
-                button(c, mid, 86, 130, "PLAY SEASON MODE", 16) { seasonNote = true }
+                button(c, mid, 62, 130, "EXHIBITION MATCH", 22) { screen = Screen.TEAMS }
+                button(c, mid, 86, 130, "PLAY SEASON MODE", 16) { season.open(); screen = Screen.SEASON }
                 button(c, mid, 104, 130, "QUARTER: $quarterMinutes MIN", 15) { quarterMinutes = quarterMinutes % 3 + 1 }
                 button(c, mid, 121, 130, "CPU: ${difficulty.name}", 14) {
                     difficulty = Difficulty.values()[(difficulty.ordinal + 1) % Difficulty.values().size]
@@ -442,7 +447,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                     "SWIPE FORWARD TO DIVE, BACK TO STIFF ARM.",
                     "STICK: FLICK UP OR DOWN TO SPIN, AHEAD TO TRUCK,",
                     "BACK: HURDLE. TAP: STIFF ARM. DRAG + HOLD: RUN.",
-                    "QB STICK MOVES. TAP IT TO SPRINT.",
+                    "STICK: PUSH TO WALK, PAST THE RING TO SPRINT.",
                     "TAP A TEAMMATE BEHIND YOU TO LATERAL.",
                     "PASS IN AIR: SWIPE UP ATTACK, AHEAD RUN, DOWN SECURE.",
                     "KICKS: TAP FOR AIM, TAP FOR POWER.",
@@ -454,6 +459,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, mid, 172, 80, "BACK") { screen = Screen.MENU }
             }
             Screen.TEAMS -> drawTeams(c)
+            Screen.SEASON -> season.draw(c)
             Screen.PLAY -> drawPlay(c)
             Screen.PAT_CHOICE -> {
                 renderer.field(c, GOAL + 10f * YARD - renderer.width / Renderer.SCALE_X, null, null)
@@ -562,20 +568,22 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val right = renderer.width - 38
         if (play.phase == Phase.PRE_SNAP) {
             val hint = when {
+                play.motioning -> "JET MOTION!"
+                play.call == PlayCall.JET && play.isSet -> "JET: TAP THE WR, OR THE RB TO FAKE IT"
                 !play.isSet -> if (play.huddled) "HUDDLE - TAP TO BREAK" else "NO HUDDLE - GET SET!"
                 match.down == 1 && !conversion && hintTime < HINT_SECONDS -> "TAP RB TO RUN - DRAG QB TO PASS"
                 else -> null
             }
             if (hint != null) {
-                renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
-                title(c, hint, 35, 1, GOLD)
+                renderer.panel(c, renderer.width / 2 - 92, 16, 185, 11, OUTLINE)
+                title(c, hint, 19, 1, GOLD)
             }
             if (!conversion) {
                 val seconds = kotlin.math.ceil(playClock).toInt()
                 renderer.panel(c, 3, 17, 30, 14, OUTLINE)
                 title2(c, seconds.toString(), 18, 19, if (seconds <= 5) RED else CREAM)
             }
-            if (play.isSet) {
+            if (play.isSet && !play.motioning) {
                 button(c, 38, 176, 66, "AUDIBLE") { play.newRoutes() }
                 button(c, 108, 176, 66, if (play.playAction) "PA: ON" else "PA: OFF") { play.playAction = !play.playAction }
                 title(c, play.formation, 165, 1, CREAM)
@@ -596,7 +604,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         if (noticeTime > 0f) title(c, notice, 84, 2, CREAM)
         if (stickShown(play)) renderer.joystick(c, JOY_X, JOY_Y, joyDx.toInt(), joyDy.toInt(), play.canMove,
             if (joyPointer >= 0 && !joyRunning) joyHeld / HOLD_SECONDS else 0f, joyRunning, clock,
-            passing = play.phase == Phase.DROPBACK, sprint = play.phase == Phase.DROPBACK && play.qbSprint)
+            sprint = joyRunning && joyRaw > Renderer.JOY_RADIUS)
         drawFlag(c, play)
         play.injury?.let { hurt ->
             if (play.phase == Phase.OVER && play.overTime > 0.8f) {
@@ -781,13 +789,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private fun stickPress(id: Int, x: Float, y: Float): Boolean {
         val play = sim ?: return false
         if (screen != Screen.PLAY || !stickShown(play) || hypot(x - JOY_X, y - JOY_Y) > Renderer.JOY_RADIUS + 12) return false
-        // A second finger tapping a held stick switches the passer's gait.
-        if (joyPointer >= 0) {
-            if (play.phase == Phase.DROPBACK) play.qbSprint = !play.qbSprint
-            return true
-        }
+        if (joyPointer >= 0) return true
         joyPointer = id
         joyDx = 0f; joyDy = 0f
+        joyRaw = 0f
         joyPeakX = 0f; joyPeakY = 0f
         joyHeld = 0f
         joyAway = 0f
@@ -799,7 +804,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val dx = x - JOY_X
         val dy = y - JOY_Y
         val d = hypot(dx, dy)
-        val k = if (d > 14f) 14f / d else 1f
+        joyRaw = d
+        val k = if (d > KNOB_REACH) KNOB_REACH / d else 1f
         joyDx = dx * k; joyDy = dy * k
         if (d >= FLICK_REACH && d > hypot(joyPeakX, joyPeakY)) { joyPeakX = dx; joyPeakY = dy }
     }
@@ -818,16 +824,14 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             if (!joyRunning) return
         }
         // Screen left is downfield.
-        play.steer = if (d < 3f) 0f to 0f else (-joyDx / 14f) to (joyDy / 14f)
+        // Inside the ring he walks; dragged past it he sprints.
+        val push = if (d < 5f) 0f else if (joyRaw > Renderer.JOY_RADIUS) 1f else WALK
+        play.steer = if (push == 0f) 0f to 0f else (-joyDx / d * push) to (joyDy / d * push)
     }
 
     private fun stickRelease() {
         val play = sim
-        if (play != null && play.phase == Phase.DROPBACK) {
-            // Letting go plants his feet and goes back to walking; a plain tap switches gait.
-            if (joyRunning) play.qbSprint = false
-            else if (joyHeld < HOLD_SECONDS) play.qbSprint = !play.qbSprint
-        } else if (play != null && !joyRunning) {
+        if (play != null && play.phase != Phase.DROPBACK && !joyRunning) {
             when {
                 joyPeakX == 0f && joyPeakY == 0f -> play.skillMove(Move.STIFF_ARM)
                 abs(joyPeakY) > abs(joyPeakX) -> play.skillMove(Move.SPIN, if (joyPeakY > 0) 1f else -1f)
@@ -879,7 +883,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     }
 
     private fun snapBall(play: PlaySim, run: Boolean) {
-        if (!play.isSet) return
+        if (!play.isSet || play.motioning) return
         match.snap()
         if (run) play.runPlay() else play.snap()
     }
@@ -923,6 +927,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         aiming = false
         grabbedQb = false
         downX = x; downY = y; dragX = x; dragY = y
+        lastDragX = x
         sliding = screen == Screen.MENU && y in 137f..165f && abs(x - renderer.width / 2) < 65
         if (sliding) slide(x)
         if (screen == Screen.KICK) kick?.tap()
@@ -957,6 +962,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 if (i >= 0) {
                     dragX = bufferX(event, i); dragY = bufferY(event, i)
                     if (screen == Screen.PLAY) onDrag()
+                    if (screen == Screen.SEASON) { season.drag(dragX - lastDragX); lastDragX = dragX }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
@@ -1007,6 +1013,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Phase.PRE_SNAP -> if (tap && distanceTo(play.center, downX, downY) < 12 &&
                 distanceTo(play.center, downX, downY) <= distanceTo(play.qb, downX, downY)) {
                 if (!match.awaitingConversion && play.hardCount(hardCounts)) hardCounts++
+            } else if (tap && play.call == PlayCall.JET && !grabbedQb && distanceTo(play.jetMan, downX, downY) < 18) {
+                if (play.isSet && !play.motioning) { match.snap(); play.startJet(true) }
             } else if (tap && distanceTo(play.runningBack, downX, downY) < 22 && !grabbedQb) {
                 snapBall(play, run = true)
             } else if (tap && !grabbedQb) toggleThrow(play)
@@ -1026,6 +1034,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         const val STEP = 1f / 60f
         const val PLAY_CLOCK = 30f
         const val JOY_X = 36
+        const val KNOB_REACH = 32f
+        const val WALK = 0.55f
         const val JOY_Y = 164
         const val HOLD_SECONDS = 0.3f
         /** A stick dragged and kept down this long steers instead of flicking. */

@@ -88,6 +88,8 @@ class Injury(val slot: Int, val number: Int, val role: Role, val estimate: Strin
 class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
     val starters: List<Player>
     private val bench = HashMap<Role, List<Player>>()
+    /** Everyone behind the starters. */
+    val reserves: List<Player> get() = Role.values().flatMap { bench[it].orEmpty() }
 
     init {
         val offense = unit(seed, League.team(home), true)

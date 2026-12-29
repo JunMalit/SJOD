@@ -115,13 +115,13 @@ class Renderer {
         fill(c, 0, 14, width, FIELD_TOP - 14, 0xFF3B3447.toInt())
         val shirts = intArrayOf(HOME.jersey, AWAY.jersey, CREAM, GOLD, GREY, HOME.jerseyShade)
         val offset = -Math.round(camera * SCALE_X * 0.5f)
-        for (row in 0..2) {
+        for (row in 0..1) {
             var i = offset.floorDiv(7) - 1
             while (i * 7 - offset < width) {
                 val x = i * 7 - offset + row * 3
                 val h = (i * 73 + row * 31).mod(97)
                 val jump = if (pulse > 0.4f && sin(beat * (4f + pulse * 9f) + h) > 1.1f - pulse) 2 else 0
-                val y = 17 + row * 7 - jump
+                val y = 15 + row * 7 - jump
                 fill(c, x + 1, y, 3, 3, if (h % 3 == 0) 0xFF8C5A4A.toInt() else 0xFFECC0A0.toInt())
                 fill(c, x, y + 3, 5, 3, shirts[h % shirts.size])
                 i++
@@ -149,7 +149,7 @@ class Renderer {
             a.move == Move.TRUCK -> Pose.CROUCH
             a.throwPose > 0f -> Pose.THROW
             a.leap > 0f -> Pose.AIM
-            aiming && a === sim.qb -> Pose.AIM
+            aiming && a === sim.qb && speed < a.speed * 0.6f -> Pose.AIM
             cheer -> Pose.AIM
             preSnap && (a.role == Role.OL || a.role == Role.DL) -> Pose.CROUCH
             a.foe != null -> if (sin(beat * 1.7f) > 0f) Pose.CROUCH else Pose.STAND
@@ -386,6 +386,25 @@ class Renderer {
         fill(c, x + 6, y - 2, 3, 1, color); fill(c, x + 8, y - 1, 1, 3, color); fill(c, x + 6, y + 1, 3, 1, color)
     }
 
+    /** A dotted line from a man through [points]; [stop] caps it with a bar for a block. */
+    private fun path(c: Canvas, a: Actor, points: List<Pair<Float, Float>>, camera: Float, color: Int,
+                     stop: Boolean = false) {
+        var fx = a.x
+        var fy = a.y
+        var ux = 1f
+        var uy = 0f
+        for ((tx, ty) in points) {
+            val len = hypot(tx - fx, ty - fy)
+            val steps = (len / 1.2f).toInt()
+            for (i in 1..steps) {
+                fill(c, sx(fx + (tx - fx) * i / steps, camera), screenY(fy + (ty - fy) * i / steps), 2, 1, color)
+            }
+            if (len > 0.1f) { ux = (tx - fx) / len; uy = (ty - fy) / len }
+            fx = tx; fy = ty
+        }
+        if (stop) for (i in -4..4) fill(c, sx(fx - uy * i * 0.3f, camera), screenY(fy + ux * i * 0.3f), 2, 2, color)
+    }
+
     /**
      * Players go on [world] and everything that belongs on top of the numbers goes on [c].
      * aim is the target point in field coordinates while the player is dragging.
@@ -397,18 +416,18 @@ class Renderer {
         if (eligible) for (r in sim.receivers) ring(world, sx(r.x, camera), screenY(r.y), CREAM)
         sim.carrier?.let { ring(world, sx(it.x, camera), screenY(it.y), GOLD) }
 
-        if (sim.phase == Phase.PRE_SNAP) for (r in sim.receivers) {
-            var fx = r.x
-            var fy = r.y
-            for ((tx, ty) in r.route) {
-                val steps = (hypot(tx - fx, ty - fy) / 1.5f).toInt()
-                for (i in 1..steps) {
-                    val px = fx + (tx - fx) * i / steps
-                    val py = fy + (ty - fy) * i / steps
-                    fill(world, sx(px, camera), screenY(py), 2, 1, GOLD)
-                }
-                fx = tx; fy = ty
+        if (sim.phase == Phase.PRE_SNAP) {
+            // Green is the run, gold a pass route, white a blocking assignment.
+            path(world, sim.runningBack, sim.runPath, camera, GREEN)
+            if (sim.jetPath.isNotEmpty()) {
+                path(world, sim.jetMan, sim.jetPath, camera, GREEN)
+                ring(world, sx(sim.jetMan.x, camera), screenY(sim.jetMan.y), GREEN)
             }
+            for (r in sim.receivers) {
+                if (sim.jetPath.isNotEmpty() && r === sim.jetMan) continue
+                path(world, r, r.route, camera, if (r.blocksAfterRoute) CREAM else GOLD, r.blocksAfterRoute)
+            }
+            for (a in sim.actors) a.slip?.let { path(world, a, listOf(it), camera, CREAM) }
         }
 
         for (a in sim.actors.sortedBy { it.y }) sprite(world, if (a.offense) offense else defense, a, sim, aim != null, camera, time)
@@ -476,11 +495,11 @@ class Renderer {
 
     /** The skill move stick. [dx], [dy] is how far the thumb has pushed it. */
     fun joystick(c: Canvas, cx: Int, cy: Int, dx: Int, dy: Int, ready: Boolean, held: Float,
-                 running: Boolean, time: Float, passing: Boolean = false, sprint: Boolean = false) {
+                 running: Boolean, time: Float, sprint: Boolean = false) {
         disc(c, cx, cy, JOY_RADIUS, 0x901D1922.toInt())
         disc(c, cx, cy, JOY_RADIUS - 2, if (sprint) 0xB0C8602A.toInt()
             else if (running) 0x903F7A45.toInt() else 0x902C3E6B.toInt())
-        if (passing) PixelFont.centered(c, paint, if (sprint) "SPRINT" else "WALK", cx, cy - JOY_RADIUS - 10,
+        if (running) PixelFont.centered(c, paint, if (sprint) "SPRINT" else "WALK", cx, cy - JOY_RADIUS - 10,
             if (sprint) 0xFFFF9A45.toInt() else CREAM, 1)
         // Arrow ticks for the three flicks.
         val tick = 0xC0F4F1E8.toInt()
@@ -614,10 +633,10 @@ class Renderer {
 
     companion object {
         const val JOY_RADIUS = 24
-        const val SCALE_X = 8f
+        const val SCALE_X = 8.8f
         const val FLASH = 1.2f
         const val POP = 2.2f
-        const val SCALE_Y = 2.85f
-        const val FIELD_TOP = 45
+        const val SCALE_Y = 3.14f
+        const val FIELD_TOP = 31
     }
 }

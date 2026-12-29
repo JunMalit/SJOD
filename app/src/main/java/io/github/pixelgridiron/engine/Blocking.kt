@@ -101,8 +101,9 @@ internal fun PlaySim.updateBlocks(dt: Float) {
             if (t.offense == a.offense || !t.free || t.foe != null || t.noBlock > 0f || t === c) continue
             if (a.distanceTo(t) > 1.15f) continue
             // Receivers running routes don't stop to block.
-            if (c == null && !isRunPlay && a.role != Role.OL && !(a === runningBack && t.blitz)) continue
-            val stick = if (a.role == Role.OL) 0.93f else 0.55f
+            if (c == null && !isRunPlay && a.role != Role.OL && !(a === runningBack && t.blitz) &&
+                !(a.blocksAfterRoute && a.routeIndex >= a.route.size)) continue
+            val stick = if (a.role == Role.OL) 0.93f else if (isRunPlay) 0.85f else 0.55f
             if (rng.nextFloat() < stick) {
                 a.foe = t
                 t.foe = a
@@ -155,6 +156,17 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         a.face = if (d.x >= a.x) 1 else -1
         d.face = -a.face
 
+        // A won hole: drive him out of it, and he can't shed yet.
+        if (a.seal > 0f) {
+            a.seal -= dt
+            val hy = mid + runSide * run.gap
+            d.wantX = 0.5f
+            d.wantY = a.sealSide * if (kotlin.math.abs(d.y - hy) < 3f) 3.2f else 0.2f
+            a.wantX = d.wantX + (d.x - 0.8f - a.x) * 8f
+            a.wantY = d.wantY + (d.y - a.sealSide * 0.3f - a.y) * 8f
+            continue
+        }
+
         a.rollIn -= dt
         if (a.rollIn > 0f) continue
         a.rollIn = 0.4f
@@ -162,8 +174,8 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         if (a === holder) continue
         val roll = rng.nextFloat()
         val ballNear = c != null && d.distanceTo(c) < 3f
-        val shed = ((if (a.role == Role.OL) 0.085f else 0.32f) - edge * 0.08f).coerceIn(0.03f, 0.35f) *
-            skill * (if (d.has(Ability.EDGE_THREAT)) 1.6f else 1f) + (if (ballNear) 0.2f else 0f) +
+        val shed = ((if (a.role == Role.OL) 0.085f else if (isRunPlay) 0.14f else 0.32f) - edge * 0.08f).coerceIn(0.03f, 0.35f) *
+            skill * (if (d.has(Ability.EDGE_THREAT)) 1.6f else 1f) + (if (ballNear) (if (isRunPlay) 0.07f else 0.2f) else 0f) +
             (if (d.inZone(Zone.UNSTOPPABLE)) 0.3f else 0f)
         when {
             roll < (0.014f + edge * 0.03f) && !d.inZone(Zone.UNSTOPPABLE) -> {

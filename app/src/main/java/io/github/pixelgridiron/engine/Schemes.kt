@@ -9,7 +9,7 @@ import kotlin.random.Random
  */
 
 /** Where the hole is, measured from the middle of the line. */
-enum class RunConcept(val label: String, val gap: Float) {
+enum class RunConcept(val label: String, val gap: Float, val pitch: Boolean = false) {
     DIVE("DIVE", 1.5f),
     INSIDE_ZONE("INSIDE ZONE", 4.5f),
     POWER("POWER", 7.5f),
@@ -17,6 +17,9 @@ enum class RunConcept(val label: String, val gap: Float) {
     SWEEP("SWEEP", 15f),
     COUNTER("COUNTER", 5f),
     DRAW("DRAW", 1.5f),
+    STRETCH("STRETCH", 12f),
+    PITCH("PITCH", 14f, true),
+    TOSS("TOSS SWEEP", 17f, true),
 }
 
 /** [qb] and [rb] are (yards from the line, yards from the middle). Receivers are (x from line, field y). */
