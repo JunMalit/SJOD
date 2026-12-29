@@ -3,6 +3,10 @@ package io.github.pixelgridiron.ui
 import io.github.pixelgridiron.engine.Role
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import io.github.pixelgridiron.engine.YARD
+import io.github.pixelgridiron.engine.GOAL
 import android.graphics.RectF
 import io.github.pixelgridiron.engine.Act
 import io.github.pixelgridiron.engine.Actor
@@ -35,6 +39,9 @@ class Renderer {
     private val sprites = Paint().apply { isAntiAlias = false; isFilterBitmap = false }
 
     var width = 360
+    /** Stadium pulse 0..1 and the animation clock, for the crowd. */
+    var pulse = 0f
+    var beat = 0f
     val height = 200
 
     fun fill(c: Canvas, x: Int, y: Int, w: Int, h: Int, color: Int) {
@@ -58,18 +65,18 @@ class Renderer {
         // Mowing stripes every five yards, end zones in team colors.
         var yard = -10
         while (yard < 110) {
-            val x = sx(yard + 5f, camera)
+            val x = sx((yard + 5f) * YARD, camera)
             val color = when {
                 yard < 0 -> HOME.jerseyShade
                 yard >= 100 -> AWAY.jerseyShade
                 (yard / 5).mod(2) == 0 -> 0xFF4F8A4B.toInt()
                 else -> 0xFF477F46.toInt()
             }
-            fill(c, x, FIELD_TOP, (5 * SCALE_X).toInt(), height - FIELD_TOP, color)
+            fill(c, x, FIELD_TOP, (5 * YARD * SCALE_X).toInt() + 1, height - FIELD_TOP, color)
             yard += 5
         }
         for (line in 0..100 step 5) {
-            val x = sx(line.toFloat(), camera)
+            val x = sx(line * YARD, camera)
             fill(c, x, FIELD_TOP, if (line == 0 || line == 100) 3 else 1, height - FIELD_TOP, 0xB0F4F1E8.toInt())
             if (line % 10 == 0 && line in 10..90) {
                 val label = (if (line <= 50) line else 100 - line).toString()
@@ -78,23 +85,23 @@ class Renderer {
             }
         }
         for (mark in 1 until 100) {
-            val x = sx(mark.toFloat(), camera)
+            val x = sx(mark * YARD, camera)
             fill(c, x, screenY(FIELD_WIDTH * 0.36f), 1, 2, 0x90F4F1E8.toInt())
             fill(c, x, screenY(FIELD_WIDTH * 0.64f), 1, 2, 0x90F4F1E8.toInt())
         }
         // Midfield diamond.
-        val mx = sx(50f, camera)
+        val mx = sx(GOAL / 2, camera)
         val my = screenY(FIELD_WIDTH / 2)
         for (i in -18..18) {
             val half = (18 - kotlin.math.abs(i)) * 2
             fill(c, mx - half, my + i, half * 2, 1, 0x602C3E6B)
         }
         PixelFont.centered(c, paint, "SJOD", mx, my - 5, GOLD, 2)
-        endZoneName(c, HOME.name, sx(-5f, camera))
-        endZoneName(c, AWAY.name, sx(105f, camera))
-        if (los != null) fill(c, sx(los, camera), FIELD_TOP, 1, height - FIELD_TOP, 0xFF4F74B8.toInt())
+        endZoneName(c, HOME.name, sx(-5f * YARD, camera))
+        endZoneName(c, AWAY.name, sx(105f * YARD, camera))
+        if (los != null) fill(c, sx(los * YARD, camera), FIELD_TOP, 1, height - FIELD_TOP, 0xFF4F74B8.toInt())
         if (firstDown != null && firstDown < 100f)
-            fill(c, sx(firstDown, camera), FIELD_TOP, 1, height - FIELD_TOP, GOLD)
+            fill(c, sx(firstDown * YARD, camera), FIELD_TOP, 1, height - FIELD_TOP, GOLD)
         crowd(c, camera)
     }
 
@@ -112,8 +119,9 @@ class Renderer {
             var i = offset.floorDiv(7) - 1
             while (i * 7 - offset < width) {
                 val x = i * 7 - offset + row * 3
-                val y = 17 + row * 7
                 val h = (i * 73 + row * 31).mod(97)
+                val jump = if (pulse > 0.4f && sin(beat * (4f + pulse * 9f) + h) > 1.1f - pulse) 2 else 0
+                val y = 17 + row * 7 - jump
                 fill(c, x + 1, y, 3, 3, if (h % 3 == 0) 0xFF8C5A4A.toInt() else 0xFFECC0A0.toInt())
                 fill(c, x, y + 3, 5, 3, shirts[h % shirts.size])
                 i++
@@ -140,6 +148,7 @@ class Renderer {
             a.move == Move.STIFF_ARM -> Pose.THROW
             a.move == Move.TRUCK -> Pose.CROUCH
             a.throwPose > 0f -> Pose.THROW
+            a.leap > 0f -> Pose.AIM
             aiming && a === sim.qb -> Pose.AIM
             cheer -> Pose.AIM
             preSnap && (a.role == Role.OL || a.role == Role.DL) -> Pose.CROUCH
@@ -148,6 +157,7 @@ class Renderer {
             else -> if (hasBall) Pose.STAND_BALL else Pose.STAND
         }
         var lift = 0
+        if (a.leap > 0f) lift = Math.round(sin(3.1416f * (a.leap / 0.45f).coerceIn(0f, 1f)) * 11f)
         if (a.act == Act.DIVE) lift = 2 + Math.round(a.actTime.coerceAtLeast(0f) * 10f)
         if (cheer) lift = Math.round(kotlin.math.abs(sin(beat)) * 4f)
         if (a.move == Move.HURDLE) lift = Math.round(sin(3.1416f * (a.moveTime / Move.HURDLE.seconds).coerceIn(0f, 1f)) * 10f)
@@ -163,6 +173,29 @@ class Renderer {
         val top = y - Sprites.ANCHOR_Y * size - lift
         box.set(left, top, left + Sprites.CELL * size, top + Sprites.CELL * size)
         c.drawBitmap(art, null, box, sprites)
+        // Pre snap only: a breathing wash of color over anyone iced or on fire.
+        if (preSnap && a.mood != 0) {
+            tint.colorFilter = if (a.mood > 0) fireTint else iceTint
+            tint.alpha = (35 + 105 * (0.5f + 0.5f * sin(time * 2.1f))).toInt()
+            c.drawBitmap(art, null, box, tint)
+        }
+        if (a.sparkTime > 0f) sparks(c, x, y, a.spark, 1.5f - a.sparkTime)
+    }
+
+    private val tint = Paint().apply { isFilterBitmap = false }
+    private val fireTint = PorterDuffColorFilter(0xFFFF5A1F.toInt(), PorterDuff.Mode.SRC_ATOP)
+    private val iceTint = PorterDuffColorFilter(0xFF8FD8FF.toInt(), PorterDuff.Mode.SRC_ATOP)
+
+    /** Flames lick upward, snow drifts down. */
+    private fun sparks(c: Canvas, x: Int, y: Int, kind: Int, age: Float) {
+        for (i in 0..5) {
+            val p = (age * 1.3f + i * 0.17f) % 1f
+            val px = x - 7 + i * 3 + Math.round(sin(age * 9f + i) * 1.5f)
+            val py = if (kind > 0) y - 5 - Math.round(p * 17f) else y - 23 + Math.round(p * 17f)
+            val color = if (kind > 0) (if (i % 2 == 0) 0xE0FF7A1F.toInt() else 0xE0FFD21E.toInt())
+                else (if (i % 2 == 0) 0xE0FFFFFF.toInt() else 0xE08FD8FF.toInt())
+            fill(c, px, py, 1, if (kind > 0 && p < 0.5f) 2 else 1, color)
+        }
     }
 
     private val box = RectF()
@@ -207,7 +240,9 @@ class Renderer {
                 it != i && kotlin.math.abs(feet[it].first - x) < 16 && kotlin.math.abs(feet[it].second - y) < 12
             }
             val line = a.role == Role.OL || a.role == Role.DL
-            val size = when {
+            // Stars read a touch larger.
+            val rank = when (a.player.tier) { Tier.NORMAL -> 1f; Tier.STAR -> 1.15f; Tier.XFACTOR -> 1.22f }
+            val size = rank * when {
                 crowd >= 3 -> 0.5f
                 crowd >= 2 || line -> 0.6f
                 else -> 0.74f
@@ -394,12 +429,19 @@ class Renderer {
             val (tx, ty) = aim ?: preview!!
             val dist = hypot(tx - sim.qb.x, ty - sim.qb.y)
             val peak = sim.flightPeak(dist)
+            val shake = sim.shake(tx, ty).total
             // Only the first part of the arc gets brighter dots, so reading the landing spot takes skill.
             for (i in 1..14) {
                 val p = i / 16f
                 val x = sx(sim.qb.x + (tx - sim.qb.x) * p, camera)
                 val h = peak * 4f * p * (1f - p)
-                val y = screenY(sim.qb.y + (ty - sim.qb.y) * p) - Math.round(h * SCALE_Y * 1.6f) - 8
+                // Steady hands: every other dot hops. Shaky ones: the whole line writhes.
+                val wiggle = when {
+                    shake <= 0f -> 0
+                    shake <= 0.3f -> if (i % 2 == 1) 0 else if ((i / 2 + (time * 6f).toInt()) % 2 == 0) -1 else 1
+                    else -> Math.round(sin(i * 1.5f + time * 20f) * (shake * 4.5f).coerceAtMost(7f))
+                }
+                val y = screenY(sim.qb.y + (ty - sim.qb.y) * p) - Math.round(h * SCALE_Y * 1.6f) - 8 + wiggle
                 fill(c, x - 1, y - 1, 3, 3, OUTLINE)
                 fill(c, x, y, 1, 1, if (i < 9) CREAM else GREY)
             }
@@ -434,9 +476,12 @@ class Renderer {
 
     /** The skill move stick. [dx], [dy] is how far the thumb has pushed it. */
     fun joystick(c: Canvas, cx: Int, cy: Int, dx: Int, dy: Int, ready: Boolean, held: Float,
-                 running: Boolean, time: Float) {
+                 running: Boolean, time: Float, passing: Boolean = false, sprint: Boolean = false) {
         disc(c, cx, cy, JOY_RADIUS, 0x901D1922.toInt())
-        disc(c, cx, cy, JOY_RADIUS - 2, if (running) 0x903F7A45.toInt() else 0x902C3E6B.toInt())
+        disc(c, cx, cy, JOY_RADIUS - 2, if (sprint) 0xB0C8602A.toInt()
+            else if (running) 0x903F7A45.toInt() else 0x902C3E6B.toInt())
+        if (passing) PixelFont.centered(c, paint, if (sprint) "SPRINT" else "WALK", cx, cy - JOY_RADIUS - 10,
+            if (sprint) 0xFFFF9A45.toInt() else CREAM, 1)
         // Arrow ticks for the three flicks.
         val tick = 0xC0F4F1E8.toInt()
         for (i in 0..2) {
@@ -454,7 +499,7 @@ class Renderer {
                 if (running && (i + (time * 24f).toInt()) % 12 < 3) CREAM else GOLD)
         }
         disc(c, cx + dx, cy + dy, 9, OUTLINE)
-        disc(c, cx + dx, cy + dy, 8, if (running) GREEN else if (ready) GOLD else GREY)
+        disc(c, cx + dx, cy + dy, 8, if (sprint) 0xFFFF9A45.toInt() else if (running) GREEN else if (ready) GOLD else GREY)
         fill(c, cx + dx - 4, cy + dy - 5, 6, 1, 0x80FFFFFF.toInt())
     }
 
@@ -471,7 +516,7 @@ class Renderer {
     /** The yellow flag arcs in from the sideline and stays where it lands. */
     private fun flag(c: Canvas, f: Flag, age: Float, camera: Float) {
         val p = (age / 0.6f).coerceAtMost(1f)
-        val x = sx(f.x + (1f - p) * 9f, camera)
+        val x = sx(f.x * YARD + (1f - p) * 9f, camera)
         val y = screenY(f.y + (FIELD_WIDTH - f.y) * (1f - p)) - Math.round(120f * p * (1f - p))
         fill(c, x - 3, y - 3, 7, 5, OUTLINE)
         fill(c, x - 2, y - 2, 5, 3, FLAG_YELLOW)

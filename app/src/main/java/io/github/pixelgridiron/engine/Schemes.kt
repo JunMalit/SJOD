@@ -120,7 +120,7 @@ internal fun PlaySim.alignDefense() {
     dl.forEachIndexed { i, d -> d.x = los + 0.9f; d.y = mid + listOf(-7f, -2.3f, 2.3f, 7f)[i] }
 
     fun put(d: Actor, depth: Float, y: Float) {
-        d.x = (los + depth).coerceAtMost(108.5f)
+        d.x = (los + depth).coerceAtMost(GOAL + 8.5f)
         d.y = y.coerceIn(1.5f, FIELD_WIDTH - 1.5f)
     }
     fun man(d: Actor, m: Actor, depth: Float = 5f, shade: Float = 0.5f) {
@@ -128,7 +128,7 @@ internal fun PlaySim.alignDefense() {
         d.mark = m
     }
     fun zone(d: Actor, depth: Float, y: Float, startDepth: Float = depth, startY: Float = y) {
-        d.zone = (los + depth).coerceAtMost(107f) to y
+        d.zone = (los + depth).coerceAtMost(GOAL + 7f) to y
         put(d, startDepth, startY)
     }
     fun deep(d: Actor, depth: Float, y: Float, width: Float, startDepth: Float, startY: Float = y) {

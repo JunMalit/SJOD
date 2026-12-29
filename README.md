@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.14: exhibition matches with all 32 cities
+## Version 0.16: exhibition matches with all 32 cities
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
@@ -23,10 +23,17 @@ turnovers, penalties, injuries and overtime. The main menu slider sets how often
 | Juke | Swipe up or down while running |
 | Dive / stiff arm | Swipe forward / back while running |
 | Skill stick | Flick up or down to spin, ahead to truck, back to hurdle |
-| Stiff arm / free run | Tap the stick / hold it, then steer |
+| Stiff arm / free run | Tap the stick / drag and keep holding, then steer |
+| Move the passer | Drag the stick in the pocket; tap it to switch walk and sprint |
 | Lateral | Tap a teammate behind the ball carrier |
 | Coach the catch | With the pass in the air, swipe up (attack), ahead (run) or down (secure) |
 | Kick | Tap to lock aim, tap to lock power |
+
+## Game systems
+- Stamina: runners fade on long runs; linemen fade first.
+- Composure: steadies a quarterback's aim against pressure, big moments and a loud stadium.
+- Ice and fire: repeated failures ice a player, repeated big plays set him on fire, for the rest of the game.
+  Season mode (not built yet) will carry ice or fire across games for players who play very poorly or very well.
 
 ## Build
     ./gradlew testDebugUnitTest assembleDebug

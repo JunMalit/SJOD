@@ -8,6 +8,11 @@ package io.github.pixelgridiron.engine
 /** Always on. Every star and X factor at a skill position draws one from his position's pool. */
 enum class Ability(val label: String, val blurb: String, vararg val roles: Role) {
     GUNSLINGER("GUNSLINGER", "BULLET PASSES FLY 20% FASTER", Role.QB),
+    ON_THE_RUN("ON THE RUN", "PERFECT THROWS WHILE SCRAMBLING", Role.QB),
+    ICE_VEINS("ICE VEINS", "NEVER RATTLED, NEVER ICED", Role.QB),
+    HOT_HAND("HOT HAND", "CATCHES FIRE TWICE AS FAST", Role.RB, Role.WR, Role.TE, Role.DL, Role.CB),
+    SHOWTIME("SHOWTIME", "FASTER WHEN THE STADIUM ROARS", Role.RB, Role.WR, Role.CB, Role.S),
+    MOTOR("MOTOR", "TIRES HALF AS FAST", Role.RB, Role.WR, Role.DL, Role.LB),
     DEADEYE("DEADEYE", "MUCH TIGHTER BALL PLACEMENT", Role.QB),
     BULLDOZER("BULLDOZER", "+30% TO BREAK THE FIRST TACKLE", Role.RB),
     LOW_CENTER("LOW CENTER", "DIVING TACKLERS SLIDE OFF", Role.RB),
@@ -99,12 +104,18 @@ class PlayFacts {
     /** One entry for every tackler a skill move beat. */
     val moveWins = mutableListOf<Actor>()
     var lateraled = false
+    var catchX = 0f
+    /** The receiver who lost a contested ball. */
+    var loser: Actor? = null
+    val pancakers = mutableListOf<Actor>()
+    /** Blockers put on their backs. */
+    val floored = mutableListOf<Actor>()
 }
 
 /** Settles every X factor's tracker after a snap that counted. */
 internal fun PlaySim.resolveZones(end: PlayEnd, spot: Float) {
     if (end == PlayEnd.DEAD) return
-    val gain = spot - los
+    val gain = (spot - los) / YARD
     val f = facts
     val picked = end == PlayEnd.INTERCEPTION
     val caught = f.catcher != null && !picked && end != PlayEnd.INCOMPLETE

@@ -39,10 +39,17 @@ private fun PlaySim.goForBall(a: Actor, dt: Float): Boolean {
     if (!noticed || dist > range) return false
     // A deep man who can't get there stays between the catch and the goal line to make the tackle.
     if (!a.offense && a.deepZone && dist > a.speed * t + 1.6f) {
-        a.runTo(min(lx + 5f, 101f), ly, 1f, ease = false)
+        a.runTo(min(lx + 5f, GOAL + 1f), ly, 1f, ease = false)
         return true
     }
     a.runTo(lx, ly, 1f, ease = dist < 1.5f)
+    // Told to go get it: meet the ball in the air, or sell out with a dive.
+    if (a.offense && adjust == Adjust.AGGRESSIVE && !ball.tipped && t < 0.42f) {
+        val run = a.speed * t
+        if (dist <= run + 0.7f) { if (a.leap <= 0f) a.leap = 0.45f }
+        else if (dist < run + 3.5f && ly in 0f..FIELD_WIDTH) a.diveAt(lx, ly, 1.5f)
+        return true
+    }
     // Lay out when running alone won't get there.
     val reachable = a.speed * t + 0.7f
     if (t < 0.3f && dist > reachable && dist < reachable + 2.2f && lx >= 0f && ly in 0f..FIELD_WIDTH &&
@@ -74,6 +81,17 @@ private fun PlaySim.offenseBeforeThrow(a: Actor) {
 private fun PlaySim.pocket(q: Actor) {
     q.face = 1
     if (phase != Phase.DROPBACK) return
+    val stick = steer
+    if (stick != null) userQb = true
+    if (userQb && !handOffPending) {
+        val pace = q.speed * if (qbSprint) 1f else 0.5f
+        q.wantX = (stick?.first ?: 0f) * pace
+        q.wantY = (stick?.second ?: 0f) * pace
+        // Pulling up from a sprint takes a few steps.
+        val braking = hypot(q.vx, q.vy) > q.speed * 0.55f && hypot(q.wantX, q.wantY) < q.speed * 0.55f
+        q.accel = if (braking) 9f else 20f + q.agility * 8f
+        return
+    }
     if (handOffPending && set.underCenter) {
         // Turn and run the ball back to the deep man.
         q.runTo(los - 4.8f, mid, 0.85f)
@@ -138,7 +156,7 @@ private fun PlaySim.getOpen(r: Actor) {
     if (spot == null || r.thinkIn <= 0f || r.distanceTo(spot.first, spot.second) < 1.5f) {
         r.thinkIn = 0.7f + rng.nextFloat() * 0.5f
         spot = (0 until 8).map {
-            val x = (r.x + rng.nextFloat() * 18f - 6f).coerceIn(los + 2f, max(los + 3f, 108f))
+            val x = (r.x + rng.nextFloat() * 18f - 6f).coerceIn(los + 2f, max(los + 3f, GOAL + 8f))
             val y = (r.y + rng.nextFloat() * 24f - 12f).coerceIn(2f, FIELD_WIDTH - 2f)
             x to y
         }.maxByOrNull { (x, y) ->
@@ -232,7 +250,7 @@ private fun PlaySim.zoneCover(d: Actor) {
         // Stay on top of everything in this part of the field: nothing gets behind him.
         val threat = receivers.filter { abs(it.y - zy) < d.deepWidth }.maxByOrNull { it.x }
         val cushion = if (d.role == Role.S) 7f else 4.5f
-        val x = max(zx, (threat?.x ?: zx) + cushion).coerceAtMost(108f)
+        val x = max(zx, (threat?.x ?: zx) + cushion).coerceAtMost(GOAL + 8f)
         val y = if (threat != null && threat.x > zx - 9f) (threat.y * 0.65f + zy * 0.35f) else zy
         d.runTo(x, y, if (elapsed < 0.5f) 0.6f else 1f)
     } else {
@@ -275,10 +293,10 @@ private fun PlaySim.pursue(d: Actor, c: Actor, dt: Float) {
         val vy = c.vy * 0.5f
         val t = interceptTime(c.x - d.x, c.y - d.y, vx, vy, d.speed)
         val lead = min(t ?: 2.5f, 2.5f)
-        tx = min(c.x + vx * lead, 100.5f)
+        tx = min(c.x + vx * lead, GOAL + 0.5f)
         ty = (c.y + vy * lead).coerceIn(1f, FIELD_WIDTH - 1f)
         // No angle at all: the safety runs for the pylon side to force him out.
-        if (t == null && d.role == Role.S) tx = min(tx + 4f, 100.5f)
+        if (t == null && d.role == Role.S) tx = min(tx + 4f, GOAL + 0.5f)
     } else {
         val lead = min(0.9f, dist / d.speed * 0.8f)
         tx = c.x + c.vx * lead
@@ -286,7 +304,7 @@ private fun PlaySim.pursue(d: Actor, c: Actor, dt: Float) {
         if (d.role == Role.S && dist > 8f) tx -= 3f
     }
     if (dist < 2f) { tx = c.x + c.vx * 0.12f; ty = c.y + c.vy * 0.12f }
-    d.runTo(tx, ty, if (d.has(Ability.CLOSER)) 1.08f else 1f, ease = false)
+    d.runTo(tx, ty, if (d.has(Ability.CLOSER)) 1.1f else 1.04f, ease = false)
     if (d.free && dist in 1.2f..3f) {
         val away = (c.vx - d.vx) * (c.x - d.x) + (c.vy - d.vy) * (c.y - d.y) > 0f
         val urge = if (away) 7f else 1.5f
@@ -315,7 +333,7 @@ internal fun PlaySim.settle(dt: Float) {
         return
     }
     val turnover = end == PlayEnd.INTERCEPTION || end == PlayEnd.FUMBLE
-    val gain = (result?.spot ?: los) - los
+    val gain = (result?.spot?.times(YARD) ?: los) - los
     val offenseHappy = !turnover && end != PlayEnd.SACK && end != PlayEnd.SAFETY && end != PlayEnd.INCOMPLETE &&
         (end == PlayEnd.TOUCHDOWN || gain >= 8f || message == "FIRST DOWN!")
     val defenseHappy = turnover || end == PlayEnd.SACK || end == PlayEnd.SAFETY ||

@@ -7,6 +7,10 @@ import kotlin.random.Random
 
 /** Field width in yards (y axis). x runs from 0 (own goal) to 100 (opponent goal). */
 const val FIELD_WIDTH = 53.3f
+/** Field units per football yard: drives are longer while everyone runs at the same speed. */
+const val YARD = 1.15f
+/** The far goal line in field units. The [Match] still counts plain yards. */
+const val GOAL = 100f * YARD
 
 enum class Phase { PRE_SNAP, DROPBACK, PASS, CARRY, OVER }
 
@@ -19,8 +23,8 @@ enum class Adjust { AGGRESSIVE, RUN_AFTER, POSSESSION }
  * blocking in Blocking.kt and everything that touches a free ball in BallPlay.kt.
  */
 class PlaySim(
-    val los: Float,
-    private val firstDownAt: Float,
+    losYards: Float,
+    firstDownYards: Float,
     internal val skill: Float,
     internal val rng: Random = Random.Default,
     /** The same players all game. */
@@ -28,7 +32,14 @@ class PlaySim(
     /** Chance of each foul on this snap. Empty means a clean play. */
     odds: Map<Foul, Float> = emptyMap(),
     private val down: Int = 1,
+    /** 0..1: fourth down, or the last plays of a close game. */
+    private val tension: Float = 0f,
+    /** 0..1, how loud the stadium is. */
+    private val pulse: Float = 0f,
 ) {
+    /** Line of scrimmage and marker in field units. */
+    val los = losYards * YARD
+    private val firstDownAt = firstDownYards * YARD
     val actors = mutableListOf<Actor>()
     internal val facts = PlayFacts()
     /** Tracker changes from this snap. */
@@ -61,7 +72,7 @@ class PlaySim(
     var zoneCoverage = false
         private set
     /** The defensive call for this snap. */
-    val scheme = pickScheme(down, firstDownAt - los, los, skill, rng)
+    val scheme = pickScheme(down, firstDownYards - losYards, losYards, skill, rng)
     internal val press = rng.nextFloat() < 0.35f
     /** The offensive set, which also decides the run that goes with it. */
     lateinit var set: Formation
@@ -121,7 +132,7 @@ class PlaySim(
         counts++
         var tense = 1f
         if (down == 4 && firstDownAt - los <= 3f) tense *= 2.2f
-        if (los >= 95f) tense *= 1.6f
+        if (los >= 95f * YARD) tense *= 1.6f
         if (momentum) tense *= 1.5f
         val roll = rng.nextFloat()
         val draw = (0.045f * tense * fade).coerceAtMost(0.2f)
@@ -205,7 +216,7 @@ class PlaySim(
 
     private fun add(role: Role, offense: Boolean, x: Float, y: Float, speed: Float): Actor {
         val slot = actors.size
-        val b = Actor(role, offense, x.coerceIn(-9f, 109f), y, speed)
+        val b = Actor(role, offense, x.coerceIn(-9f, GOAL + 9f), y, speed)
         b.slot = slot
         outfit(b, rosters.inSlot(slot), speed)
         actors.add(b)
@@ -222,6 +233,7 @@ class PlaySim(
         b.player = p
         b.zoned = !b.packaged && p.zone != null && rosters.zoneState(b.slot).active
         if (b.zoned) b.speedBoost(if (p.zone == Zone.HEAT_SEEKER) 1.08f else 1.03f)
+        b.endurance = u(p.sta)
         b.hands = u(p.hnd)
         b.release = u(p.tec)
         b.agility = u(p.agi)
@@ -230,6 +242,16 @@ class PlaySim(
         b.power = (0.75f + u(p.str) * 0.5f) * (1f + p.stars * 0.07f)
         b.reaction = 0.42f - u(p.awr) * 0.24f + rng.nextFloat() * 0.04f
         b.aggression = 0.6f + rng.nextFloat() * 0.8f
+        b.mood = if (b.packaged) 0 else rosters.mood(b.slot)
+        val m = b.mood.toFloat()
+        b.speedBoost(1f + 0.03f * m)
+        b.hands = (b.hands + 0.09f * m).coerceIn(0f, 1f)
+        b.agility = (b.agility + 0.09f * m).coerceIn(0f, 1f)
+        b.awareness = (b.awareness + 0.09f * m).coerceIn(0f, 1f)
+        b.release = (b.release + 0.09f * m).coerceIn(0f, 1f)
+        b.power *= 1f + 0.07f * m
+        b.reaction -= 0.02f * m
+        if (b.has(Ability.SHOWTIME) && pulse > 0.6f) b.speedBoost(1.04f)
     }
 
     private fun lineUp() {
@@ -284,7 +306,7 @@ class PlaySim(
             )
             val (points, sits) = routes[rng.nextInt(routes.size)]
             r.route = points.map { (px, py) ->
-                (px + rng.nextFloat() * 1.6f - 0.8f).coerceAtMost(108f) to
+                (px + rng.nextFloat() * 1.6f - 0.8f).coerceAtMost(GOAL + 8f) to
                     (py + rng.nextFloat() * 1.6f - 0.8f).coerceIn(2f, FIELD_WIDTH - 2f)
             }
             r.routeIndex = 0
@@ -294,14 +316,14 @@ class PlaySim(
 
     private fun newFormation() {
         // Heavy sets belong near the goal line, mostly.
-        val pool = Formation.ALL.filter { it.run != RunConcept.DIVE || los >= 90f || rng.nextFloat() < 0.25f }
+        val pool = Formation.ALL.filter { it.run != RunConcept.DIVE || los >= 90f * YARD || rng.nextFloat() < 0.25f }
         var next = pool[rng.nextInt(pool.size)]
         if (::set.isInitialized) while (next === set) next = pool[rng.nextInt(pool.size)]
         set = next
         formation = "${next.label} - ${next.run.label}"
 
         fun place(a: Actor, x: Float, y: Float) {
-            a.x = x.coerceIn(-9f, 109f)
+            a.x = x.coerceIn(-9f, GOAL + 9f)
             a.y = y
         }
         place(qb, los + next.qb.first, mid + next.qb.second)
@@ -334,7 +356,7 @@ class PlaySim(
         if (phase != Phase.PRE_SNAP || last.size != actors.size) return
         spots = actors.map { it.x to it.y }
         actors.forEachIndexed { i, a ->
-            a.x = last[i].first.coerceIn(los - 30f, los + 30f).coerceIn(-9f, 109f)
+            a.x = last[i].first.coerceIn(los - 30f, los + 30f).coerceIn(-9f, GOAL + 9f)
             a.y = last[i].second.coerceIn(0f, FIELD_WIDTH)
         }
     }
@@ -357,7 +379,7 @@ class PlaySim(
                 a.y = mid + (a.slot / 2 - 2.5f) * 1.2f
                 a.face = if (a.slot % 2 == 0) -1 else 1
             } else {
-                a.x = (a.x + 2f).coerceAtMost(109f)
+                a.x = (a.x + 2f).coerceAtMost(GOAL + 9f)
                 a.y += (mid - a.y) * 0.2f
             }
         }
@@ -421,22 +443,59 @@ class PlaySim(
         var tx = dx
         var ty = dy
         val d = hypot(tx, ty)
-        val max = (if (bullet) MAX_BULLET else MAX_THROW) * (if (qb.inZone(Zone.BAZOOKA)) 1.25f else 1f) *
-            (if (qb.has(Ability.CANNON)) 1.15f else 1f)
+        val max = maxThrow
         if (d > max) { tx *= max / d; ty *= max / d }
         return (qb.x + tx) to (qb.y + ty)
     }
 
+    /** Longest possible throw. Without a star arm it is a lot shorter. */
+    val maxThrow: Float get() {
+        val arm = qb.player.str
+        val reach = if (arm >= Player.STAR_AT) 50f + (arm - Player.STAR_AT) * 0.5f else 31f + (arm - 50) * 0.4f
+        return reach * (if (bullet) 0.65f else 1f) * (if (qb.inZone(Zone.BAZOOKA)) 1.25f else 1f) *
+            (if (qb.has(Ability.CANNON)) 1.15f else 1f)
+    }
+
+    /** Why a throw is shaky: too far, rattled, or not set. 0 is rock steady. */
+    class Shake(val far: Float, val nerves: Float, val moving: Float) {
+        val total get() = far + nerves + moving
+    }
+
+    fun shake(tx: Float, ty: Float): Shake {
+        val dist = hypot(tx - qb.x, ty - qb.y)
+        val max = maxThrow
+        val comfort = max * 0.7f
+        // Nobody's composure helps with a heave.
+        val far = if (dist <= comfort) 0f else 0.4f + 0.6f * ((dist - comfort) / (max - comfort)).coerceIn(0f, 1f)
+        val heat = if (phase == Phase.PRE_SNAP) 0f else actors.filter { !it.offense && it.upright }
+            .maxOfOrNull { ((4.5f - it.distanceTo(qb)) / 3f).coerceIn(0f, 1f) * if (it.foe != null) 0.4f else 1f } ?: 0f
+        val noise = ((pulse - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        val raw = maxOf(heat, tension * 0.6f, noise * 0.45f)
+        // Composure calms it, but never all the way: a good passer still feels the rush.
+        val nerves = if (raw < 0.02f) 0f else maxOf(0.12f, raw * (1f - 0.85f * if (qb.has(Ability.ICE_VEINS)) 1f else Player.unit(qb.player.cmp)))
+        val pace = ((hypot(qb.vx, qb.vy) / qb.speed - 0.12f) / 0.83f).coerceIn(0f, 1f)
+        val onTheRun = if (qb.has(Ability.ON_THE_RUN) || qb.player.tor >= 88) 0.1f
+            else 1f - Player.unit(qb.player.tor) * 0.4f
+        return Shake(far, nerves, pace * pace * onTheRun)
+    }
+
+    /** Stick toggle: run flat out in the pocket instead of walking. */
+    var qbSprint = false
+    /** Once the user moves the passer, he goes only where he is told. */
+    internal var userQb = false
+
     /** A throw aimed behind the passer means "scramble". */
     fun isBackward(tx: Float) = tx < qb.x - 3f
 
-    fun flightPeak(dist: Float) = if (bullet) 0.3f + dist * 0.025f else 0.5f + dist * 0.15f + 1.3f * deepness(dist)
+    fun flightPeak(dist: Float) = if (bullet) 0.3f + dist * 0.022f
+        else 0.4f + dist * 0.15f * (0.6f + 0.4f * deepness(dist)) + 1.3f * deepness(dist)
 
     /** 0 for a dump-off, 1 from about 24 yards: short balls don't hang. */
     private fun deepness(dist: Float) = ((dist - 6f) / 18f).coerceIn(0f, 1f)
 
-    private fun flightTime(dist: Float) = if (bullet) 0.12f + dist / 42f + 0.06f * deepness(dist)
-        else 0.18f + dist / 26f + 0.22f * deepness(dist)
+    private fun flightTime(dist: Float) = if (bullet) (0.12f + dist / 42f + 0.06f * deepness(dist)) *
+        (0.75f + 0.25f * deepness(dist))
+        else (0.18f + dist / 26f + 0.22f * deepness(dist)) * (0.62f + 0.38f * deepness(dist))
 
     /** True once the passer may no longer throw. */
     fun pastLine() = qb.x > los + 0.2f
@@ -448,13 +507,16 @@ class PlaySim(
         // Longer throws are a little less accurate.
         val wobble = dist * (if (bullet) 0.02f else 0.028f) * (1.5f - Player.unit(qb.player.tec)) * (1f - qb.player.stars * 0.2f) *
             (if (qb.has(Ability.DEADEYE)) 0.6f else 1f) * (if (qb.inZone(Zone.LASER)) 0.15f else 1f)
+        val jitter = shake(tx, ty)
+        val spread = (1f - 0.2f * qb.mood) * wobble + dist * (0.05f * jitter.nerves + 0.09f * jitter.far + 0.09f * jitter.moving) +
+            1.5f * jitter.moving
         // Anyone running downfield has to find the ball first.
         actors.forEach { it.ballCool = 0f; it.blind = !it.offense && it.vx > 2.5f }
         ball.x = qb.x
         ball.y = qb.y
         ball.launch(
-            tx + (rng.nextFloat() - 0.5f) * wobble * 2,
-            ty + (rng.nextFloat() - 0.5f) * wobble * 2,
+            tx + (rng.nextFloat() - 0.5f) * spread * 2,
+            ty + (rng.nextFloat() - 0.5f) * spread * 2,
             flightTime(dist) / (if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f) /
                 (if (qb.has(Ability.CANNON)) 1.08f else 1f),
             flightPeak(dist),
@@ -486,8 +548,13 @@ class PlaySim(
     fun juke(dir: Float) {
         if (!userCarrying() || moveCooldown > 0f) return
         jukeDir = dir
-        jukeTime = 0.28f
-        immune = 0.25f
+        jukeTime = 0.2f
+        immune = 0.18f
+        // All sideways: the forward momentum is gone and has to be rebuilt.
+        carrier?.let {
+            it.vx = minOf(it.vx * 0.4f, it.speed * 0.4f)
+            it.slow(0.25f, 0.65f)
+        }
         moveCooldown = 0.55f
         juked = true
     }
@@ -495,7 +562,7 @@ class PlaySim(
     fun dive() {
         val c = carrier ?: return
         if (!userCarrying()) return
-        c.diveAt(c.x + 5f, c.y + c.vy * 0.2f, 1.6f)
+        c.diveAt(c.x + 5f, c.y + c.vy * 0.2f, 1.5f)
     }
 
     fun stiffArm() = skillMove(Move.STIFF_ARM)
@@ -544,6 +611,7 @@ class PlaySim(
         nonContactInjury()
         for (a in actors) a.step(dt)
         spreadOut()
+        if (phase == Phase.DROPBACK && userQb && !isRunPlay && qb.x > los + 0.5f) scramble()
         updateBall(dt)
         if (phase == Phase.CARRY) checkCarrierBounds()
         checkTackles(dt)
@@ -614,7 +682,7 @@ class PlaySim(
         if (!c.offense) { returnKick(c); return }
         var sideways = 0f
         // Carrying the ball costs a step.
-        var forward = c.speed * 0.93f
+        var forward = c.speed * 0.9f
         runTime += dt
         cutBackTo?.let { if (runTime > 0.45f) { lane = it; cutBackTo = null } }
         val hole = lane
@@ -634,16 +702,16 @@ class PlaySim(
         c.chasing = steer != null
         steer?.let { (dx, dy) ->
             // The user has the wheel.
-            c.wantX = dx * c.speed * 0.93f
-            c.wantY = dy * c.speed * 0.93f
+            c.wantX = dx * c.speed * 0.95f
+            c.wantY = dy * c.speed * 0.95f
             abandonLane()
         }
         if (jukeTime > 0f) {
             jukeTime -= dt
             // A juke is a hard plant: it beats momentum.
-            c.vy = jukeDir * 11f
-            c.vx = c.speed * 0.6f
-            c.wantY = c.vy
+            c.vy = jukeDir * 13f
+            c.wantX = c.speed * 0.35f
+            c.wantY = jukeDir * c.speed
         }
     }
 
@@ -651,7 +719,7 @@ class PlaySim(
         val c = carrier ?: return
         if (c.offense) {
             when {
-                c.x >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
+                c.x >= GOAL -> finish(PlayEnd.TOUCHDOWN, GOAL, "TOUCHDOWN!")
                 c.y < 0f || c.y > FIELD_WIDTH -> downAt(c, c.x, PlayEnd.OUT_OF_BOUNDS, "OUT OF BOUNDS")
                 c.act == Act.DOWN -> downAt(c, c.x, PlayEnd.TACKLED, "DIVE")
             }
@@ -674,11 +742,11 @@ class PlaySim(
             if (d.foe != null) {
                 // A blocked man can still reach out as the runner goes by.
                 if (dist > 1.1f || rng.nextFloat() > dt * 1.2f) continue
-            } else if (dist > if (diving) 1.25f else 0.95f) continue
+            } else if (dist > if (diving) 1.3f else 1.05f) continue
             if (phase == Phase.CARRY && immune > 0f) { d.knockDown(0.8f); continue }
             var breakChance = when {
                 phase != Phase.CARRY -> 0.06f
-                c.offense -> (if (diving) 0.24f else 0.15f) / skill
+                c.offense -> (if (diving) 0.18f else 0.11f) / skill
                 else -> 0.15f
             } + (if (d.foe != null) 0.35f else 0f) + (if (c === runningBack) 0.05f else 0f) +
                 (Player.unit(c.player.str) - Player.unit(d.player.tak)) * 0.1f +
@@ -705,10 +773,17 @@ class PlaySim(
                 if (move != null) facts.moveWins.add(c)
                 d.knockDown(0.9f, pancake = move == Move.TRUCK)
                 hurt(d, 0.008f)
-                val keep = if (move != null) 0.88f else 0.7f
+                // Shaking a man costs speed, and it takes a moment to get it back.
+                val (keep, drag) = when (move) {
+                    Move.SPIN -> 0.65f to 0.3f
+                    Move.TRUCK -> 0.55f to 0.35f
+                    Move.STIFF_ARM, Move.HURDLE -> 0.7f to 0.25f
+                    null -> 0.5f to 0.4f
+                }
                 c.vx *= keep
                 c.vy *= keep
-                immune = 0.25f
+                c.slow(drag, 1.1f)
+                immune = 0.2f
                 call(move?.shout ?: "BROKEN TACKLE")
                 continue
             }
@@ -765,12 +840,12 @@ class PlaySim(
     }
 
     internal fun downAt(a: Actor, spot: Float, end: PlayEnd, text: String) {
-        val yards = Math.round(spot - los)
+        val yards = Math.round((spot - los) / YARD)
         when {
-            spot >= 100f -> finish(PlayEnd.TOUCHDOWN, 100f, "TOUCHDOWN!")
+            spot >= GOAL -> finish(PlayEnd.TOUCHDOWN, GOAL, "TOUCHDOWN!")
             spot <= 0f -> finish(PlayEnd.SAFETY, 0f, "SAFETY!")
             a === qb && spot < los && end == PlayEnd.TACKLED -> finish(PlayEnd.SACK, spot, "SACKED $yards")
-            spot >= firstDownAt && firstDownAt < 100f -> finish(end, spot, "FIRST DOWN!")
+            spot >= firstDownAt && firstDownAt < GOAL -> finish(end, spot, "FIRST DOWN!")
             else -> finish(end, spot, "$text  $yards YDS")
         }
     }
@@ -780,14 +855,15 @@ class PlaySim(
         phase = Phase.OVER
         message = text
         flashTime = 0f
-        result = PlayResult(end, spot, elapsed)
+        result = PlayResult(end, spot / YARD, elapsed)
         // Stats on a flagged play don't count.
-        if (flag == null) resolveZones(end, spot)
+        if (flag == null) {
+            resolveZones(end, spot)
+            resolveMood(end, spot)
+        }
     }
 
     companion object {
-        const val MAX_THROW = 55f
-        const val MAX_BULLET = 34f
         const val ANNOUNCE_AT = 1.8f
         const val LATERAL_SECONDS = 0.25f
     }

@@ -26,7 +26,7 @@ fun PlaySim.skillMove(move: Move, side: Float = 1f) {
     moveCooldown = if (c.inZone(Zone.HIGHLIGHT) || c.inZone(Zone.JUGGERNAUT) || c.inZone(Zone.HOUDINI)) 0.7f else 1.3f
     when (move) {
         Move.SPIN -> { c.vy = side * 6f; c.vx *= 0.85f }
-        Move.TRUCK -> c.vx = maxOf(c.vx, c.speed * 1.05f)
+        Move.TRUCK -> c.vx = maxOf(c.vx, c.speed * 1.02f)
         Move.HURDLE -> {
             c.vx *= if (c.has(Ability.HURDLER)) 0.9f else 0.6f
             c.vy *= 0.5f
@@ -42,18 +42,18 @@ internal fun PlaySim.moveOdds(c: Actor, d: Actor, base: Float): Float {
     val diving = d.act == Act.DIVE
     val muscle = Player.unit(c.player.str) - Player.unit(d.player.tak)
     var odds = base + when (move) {
-        Move.SPIN -> 0.34f + (c.agility - 0.5f) * 0.3f + if (c.has(Ability.ANKLE_BREAKER)) 0.2f else 0f
-        Move.TRUCK -> (if (diving) -0.12f else 0.28f + muscle * 0.5f) +
+        Move.SPIN -> 0.28f + (c.agility - 0.5f) * 0.3f + if (c.has(Ability.ANKLE_BREAKER)) 0.2f else 0f
+        Move.TRUCK -> (if (diving) -0.12f else 0.23f + muscle * 0.5f) +
             if (c.has(Ability.BATTERING_RAM)) 0.22f else 0f
-        Move.HURDLE -> if (diving) (if (c.has(Ability.HURDLER)) 0.75f else 0.6f) else -0.07f
+        Move.HURDLE -> if (diving) (if (c.has(Ability.HURDLER)) 0.65f else 0.52f) else -0.07f
         // Nothing to push off when the man is behind him.
-        Move.STIFF_ARM -> if (d.x < c.x - 0.4f) 0f else 0.32f + muscle * 0.45f +
+        Move.STIFF_ARM -> if (d.x < c.x - 0.4f) 0f else 0.26f + muscle * 0.45f +
             if (c.has(Ability.IRON_ARM)) 0.22f else 0f
     }
-    if (c.has(Ability.ESCAPE_ARTIST)) odds += 0.15f
+    if (c.has(Ability.ESCAPE_ARTIST)) odds += 0.12f
     val zoneMove = c.inZone(Zone.HIGHLIGHT) || c.inZone(Zone.HOUDINI) ||
         c.inZone(Zone.JUGGERNAUT) && (move == Move.TRUCK || move == Move.STIFF_ARM)
-    return if (zoneMove) 0.92f else odds.coerceAtMost(0.9f)
+    return if (zoneMove) 0.85f else odds.coerceAtMost(0.9f)
 }
 
 /** Pitch it to a teammate the user picked. He has to be behind the ball, and ready for it. */

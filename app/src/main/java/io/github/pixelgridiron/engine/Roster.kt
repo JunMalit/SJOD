@@ -47,6 +47,19 @@ class Player(
         Role.CB, Role.S -> listOf("SPD" to spd, "COV" to tec, "AWR" to awr, "TAK" to tak)
     }
 
+    /** Stamina: mostly the position. Linemen aren't built for long runs. */
+    val sta: Int get() {
+        val base = when (role) {
+            Role.WR, Role.CB -> 87; Role.S -> 84; Role.RB -> 83; Role.LB -> 79; Role.QB -> 77
+            Role.TE -> 73; Role.DL -> 63; Role.OL -> 56
+        }
+        return (base + (agi - 75) / 4 + (number * 7 + str) % 9 - 4).coerceIn(50, 99)
+    }
+    /** Throw on the run. */
+    val tor: Int get() = ((agi + tec) / 2 + (number * 5 + spd) % 11 - 5).coerceIn(50, 99)
+    /** Composure: comes with experience, and backups have had little of it. */
+    val cmp: Int get() = (awr - 12 + (number * 7 + tec) % 12 * 2 - depth * 12).coerceIn(50, 99)
+
     val overall: Int get() = keyStats().map { it.second }.average().roundToInt()
 
     companion object {
@@ -169,6 +182,30 @@ class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
     private val substitute = arrayOfNulls<Player>(SLOTS.size)
     private val lost = HashSet<Player>()
 
+    /** Streak per man: positive is heating up, negative is going cold. */
+    private val tempers = HashMap<Pair<Boolean, Int>, Int>()
+    /** Completions in a row without a bad throw. */
+    internal var cleanThrows = 0
+
+    /** 1 on fire, -1 iced, 0 neither. */
+    fun mood(slot: Int): Int {
+        val t = tempers[(slot < 11) to inSlot(slot).number] ?: 0
+        return if (t >= STREAK) 1 else if (t <= -STREAK) -1 else 0
+    }
+
+    /** A big play or a failure. One big play thaws an iced man; one failure puts out a fire. */
+    fun judge(slot: Int, good: Boolean) {
+        val p = inSlot(slot)
+        val key = (slot < 11) to p.number
+        val t = tempers[key] ?: 0
+        tempers[key] = if (good) {
+            if (t <= -STREAK) 0 else minOf(maxOf(t, 0) + if (p.ability == Ability.HOT_HAND) 2 else 1, STREAK + 1)
+        } else {
+            val floor = if (p.ability == Ability.ICE_VEINS) 1 - STREAK else -STREAK - 1
+            if (t >= STREAK) 0 else maxOf(minOf(t, 0) - 1, floor)
+        }
+    }
+
     private val zones = HashMap<Pair<Boolean, Int>, ZoneState>()
 
     /** The tracker of whoever is in this slot. */
@@ -255,6 +292,7 @@ class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
 
     companion object {
         private const val NEVER = Float.MAX_VALUE
+        private const val STREAK = 3
         private fun heights(role: Role) = when (role) {
             Role.QB -> 72..77
             Role.RB -> 68..73

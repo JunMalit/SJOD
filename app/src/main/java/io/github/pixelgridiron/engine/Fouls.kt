@@ -9,7 +9,7 @@ import kotlin.math.hypot
 
 internal fun PlaySim.throwFlag(foul: Foul, by: Actor, x: Float = by.x, y: Float = by.y) {
     if (flag != null) return
-    flag = Flag(foul, by.offense, by.player.number, x.coerceIn(0f, 100f), y.coerceIn(1f, FIELD_WIDTH - 1f))
+    flag = Flag(foul, by.offense, by.player.number, (x / YARD).coerceIn(0f, 100f), y.coerceIn(1f, FIELD_WIDTH - 1f))
     flagAge = 0f
     plan = null
 }
@@ -211,7 +211,7 @@ internal fun PlaySim.tackleFouls(c: Actor, d: Actor) {
 internal fun PlaySim.deadBallFouls() {
     val foul = plan ?: return
     val end = result?.end ?: return
-    val gain = (result?.spot ?: los) - los
+    val gain = (result?.spot?.times(YARD) ?: los) - los
     if (foul == Foul.ROUGHNESS) {
         if (end != PlayEnd.TACKLED && end != PlayEnd.OUT_OF_BOUNDS && end != PlayEnd.SACK) return
         val c = carrier ?: qb

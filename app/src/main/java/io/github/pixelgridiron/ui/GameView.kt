@@ -13,6 +13,8 @@ import io.github.pixelgridiron.engine.Actor
 import io.github.pixelgridiron.engine.CpuDrive
 import io.github.pixelgridiron.engine.Difficulty
 import io.github.pixelgridiron.engine.Flag
+import io.github.pixelgridiron.engine.YARD
+import io.github.pixelgridiron.engine.GOAL
 import io.github.pixelgridiron.engine.Foul
 import io.github.pixelgridiron.engine.Health
 import io.github.pixelgridiron.engine.PlayEnd
@@ -94,9 +96,12 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var joyDx = 0f
     private var joyDy = 0f
     private var joyHeld = 0f
-    /** This touch has already done its move. */
-    private var joyUsed = false
-    /** Held long enough: the stick now steers the runner. */
+    /** Time since the thumb left the center, and the furthest it got. */
+    private var joyAway = 0f
+    private var joyPeakX = 0f
+    private var joyPeakY = 0f
+    private var hintTime = 0f
+    /** Held long enough: the stick now steers our man. */
     private var joyRunning = false
     /** The current touch began while our man had the ball. */
     private var downInCarry = false
@@ -246,7 +251,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         playedSeconds = played
         if (back.isNotEmpty()) announce(back.joinToString("  "))
         if (match.quarter != countQuarter) { countQuarter = match.quarter; hardCounts = 0 }
-        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng, rosters, match.foulOdds(), match.down)
+        val play = PlaySim(match.los, match.firstDownAt, match.difficulty.cpuSkill, match.rng, rosters, match.foulOdds(), match.down, tension(), stadiumPulse())
         play.bullet = bullet
         play.momentum = bigPlay
         if (match.tempo != Tempo.NO_HUDDLE) play.huddle()
@@ -254,6 +259,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         lastSpots = null
         playClock = PLAY_CLOCK
         lineUpTime = 0f
+        hintTime = 0f
         // Tired legs late in the game.
         play.injuryRisk = if (match.quarter >= 4) 1.25f else 1f
         sim = play
@@ -263,13 +269,33 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         screen = Screen.PLAY
     }
 
+    /** Fourth down, or the last plays of a close game. */
+    private fun tension(): Float {
+        val late = match.isOvertime || match.quarter == 4 && match.clock < match.quarterSeconds * 0.35f &&
+            abs(match.playerScore - match.cpuScore) <= 8
+        return if (match.down == 4 || late) 1f else 0f
+    }
+
+    /** How loud it is: late, close, big downs, the red zone and momentum swings. */
+    private fun stadiumPulse(): Float {
+        val close = abs(match.playerScore - match.cpuScore) <= 8
+        var p = 0.1f + match.heat * 0.25f
+        if (match.quarter >= 4) p += 0.2f
+        if (close && match.quarter >= 3) p += 0.15f
+        if (match.down == 3) p += 0.15f
+        if (match.down == 4) p += 0.3f
+        if (match.los >= 80f) p += 0.1f
+        if (close && (match.isOvertime || match.quarter == 4 && match.clock < match.quarterSeconds * 0.35f)) p = 1f
+        return p.coerceIn(0f, 1f)
+    }
+
     private fun endPlay(play: PlaySim) {
         val conversion = match.awaitingConversion
         play.result?.let { match.apply(it, clockRan = true, flag = play.flag) }
         val sameDrive = !conversion && match.possession == Side.PLAYER && !match.awaitingConversion &&
             !match.halftimePending
         lastSpots = if (sameDrive) play.actors.map { it.x to it.y } else null
-        play.result?.let { if (it.end != PlayEnd.DEAD) bigPlay = sameDrive && it.spot - play.los >= 20f }
+        play.result?.let { if (it.end != PlayEnd.DEAD) bigPlay = sameDrive && it.spot - play.los / YARD >= 20f }
         advance()
     }
 
@@ -293,7 +319,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             carrier != null && !carrier.offense -> carrier.x - view * 0.7f
             else -> (carrier ?: play.qb).x - view * 0.28f
         }
-        return focus.coerceIn(-10f, 110f - view)
+        return focus.coerceIn(-10f * YARD, GOAL + 10f * YARD - view)
     }
 
     private fun update(dt: Float) {
@@ -342,6 +368,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         when (play.phase) {
             Phase.PRE_SNAP -> {
                 lineUpTime += dt
+                if (play.isSet) hintTime += dt
                 // A beat before the clock starts to drain, to think about a timeout.
                 if (lineUpTime > 1f) match.preSnapTick(dt, !play.isSet)
                 if (match.awaitingConversion) return
@@ -363,6 +390,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     override fun onDraw(canvas: Canvas) {
         buttons.clear()
         buffer.eraseColor(0)
+        renderer.pulse = 0f
         worldUsed = false
         drawScreen(bufferCanvas, screen)
         canvas.drawColor(OUTLINE)
@@ -389,7 +417,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val mid = renderer.width / 2
         when (which) {
             Screen.MENU -> {
-                renderer.field(c, 50f - renderer.width / Renderer.SCALE_X / 2, null, null)
+                renderer.field(c, GOAL / 2 - renderer.width / Renderer.SCALE_X / 2, null, null)
                 dim(c)
                 title(c, "SOMEBODY JUMP", 14, 3)
                 title(c, "OFFSIDES, DAMN!", 34, 3)
@@ -413,21 +441,22 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                     "RUNNING: SWIPE UP OR DOWN TO JUKE.",
                     "SWIPE FORWARD TO DIVE, BACK TO STIFF ARM.",
                     "STICK: FLICK UP OR DOWN TO SPIN, AHEAD TO TRUCK,",
-                    "BACK TO HURDLE. TAP: STIFF ARM. HOLD: RUN FREE.",
+                    "BACK: HURDLE. TAP: STIFF ARM. DRAG + HOLD: RUN.",
+                    "QB STICK MOVES. TAP IT TO SPRINT.",
                     "TAP A TEAMMATE BEHIND YOU TO LATERAL.",
                     "PASS IN AIR: SWIPE UP ATTACK, AHEAD RUN, DOWN SECURE.",
                     "KICKS: TAP FOR AIM, TAP FOR POWER.",
                     "TAP GRASS FOR LOB OR BULLET. PA FAKES A RUN.",
                     "TAP THE CENTER FOR A HARD COUNT.",
                     "COACH: TIMEOUTS, TEMPO AND ROSTER.").forEachIndexed { i, line ->
-                    title(c, line, 24 + i * 10, 1, CREAM)
+                    title(c, line, 22 + i * 10, 1, CREAM)
                 }
                 button(c, mid, 172, 80, "BACK") { screen = Screen.MENU }
             }
             Screen.TEAMS -> drawTeams(c)
             Screen.PLAY -> drawPlay(c)
             Screen.PAT_CHOICE -> {
-                renderer.field(c, 110f - renderer.width / Renderer.SCALE_X, null, null)
+                renderer.field(c, GOAL + 10f * YARD - renderer.width / Renderer.SCALE_X, null, null)
                 dim(c)
                 renderer.scoreboard(c, match)
                 title(c, "TOUCHDOWN!", 46, 4)
@@ -517,17 +546,30 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         val aim = if (aiming && play.phase == Phase.DROPBACK) aimPoint(play) else null
         val conversion = match.awaitingConversion
         worldUsed = true
+        val pulse = stadiumPulse()
+        renderer.pulse = pulse
+        renderer.beat = clock
         renderer.field(worldCanvas, camera, match.los, if (conversion) null else match.firstDownAt)
         val preview = if (arcPreview > 0f && play.phase == Phase.PRE_SNAP) (play.qb.x + 16f) to play.qb.y else null
         renderer.play(worldCanvas, c, play, HOME, AWAY, camera, aim, clock, preview, lineUpTime < TRACKER_SECONDS)
         renderer.scoreboard(c, match, right = if (conversion) "2 PT TRY" else match.downText())
         pauseButton(c)
+        val meter = renderer.width - 68
+        renderer.panel(c, meter, 16, 65, 9, OUTLINE)
+        PixelFont.draw(c, renderer.paint, "PULSE", meter + 3, 18, CREAM, 1)
+        val throb = if (pulse > 0.6f && (clock * (2f + pulse * 4f)).toInt() % 2 == 0) CREAM else RED
+        renderer.fill(c, meter + 26, 19, (36 * pulse).toInt(), 3, if (pulse > 0.6f) throb else GOLD)
         val right = renderer.width - 38
         if (play.phase == Phase.PRE_SNAP) {
-            renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
-            val hint = if (play.isSet) "TAP RB TO RUN - DRAG QB TO PASS"
-                else if (play.huddled) "HUDDLE - TAP TO BREAK" else "NO HUDDLE - GET SET!"
-            title(c, hint, 35, 1, GOLD)
+            val hint = when {
+                !play.isSet -> if (play.huddled) "HUDDLE - TAP TO BREAK" else "NO HUDDLE - GET SET!"
+                match.down == 1 && !conversion && hintTime < HINT_SECONDS -> "TAP RB TO RUN - DRAG QB TO PASS"
+                else -> null
+            }
+            if (hint != null) {
+                renderer.panel(c, renderer.width / 2 - 92, 32, 185, 11, OUTLINE)
+                title(c, hint, 35, 1, GOLD)
+            }
             if (!conversion) {
                 val seconds = kotlin.math.ceil(playClock).toInt()
                 renderer.panel(c, 3, 17, 30, 14, OUTLINE)
@@ -553,7 +595,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         } else if (play.flashTime > 0f) title(c, play.flash, 47, 1, CREAM)
         if (noticeTime > 0f) title(c, notice, 84, 2, CREAM)
         if (stickShown(play)) renderer.joystick(c, JOY_X, JOY_Y, joyDx.toInt(), joyDy.toInt(), play.canMove,
-            if (joyPointer >= 0 && !joyUsed) joyHeld / HOLD_SECONDS else 0f, joyRunning, clock)
+            if (joyPointer >= 0 && !joyRunning) joyHeld / HOLD_SECONDS else 0f, joyRunning, clock,
+            passing = play.phase == Phase.DROPBACK, sprint = play.phase == Phase.DROPBACK && play.qbSprint)
         drawFlag(c, play)
         play.injury?.let { hurt ->
             if (play.phase == Phase.OVER && play.overTime > 0.8f) {
@@ -674,6 +717,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         title(c, if (rosterDefense) "${AWAY.name} DEFENSE" else "${HOME.name} OFFENSE", 4, 2)
         val left = (w - 290) / 2
         val slots = if (rosterDefense) 11..21 else 0..10
+        if (!rosterDefense) rosters.inSlot(0).let {
+            title(c, "QB COMPOSURE ${it.cmp}  THROW ON RUN ${it.tor}", 15, 1, GREY)
+        }
         // Starters, with the man filling in under anyone who is out.
         val lines = slots.flatMap { slot ->
             val health = rosters.health(slot)
@@ -688,6 +734,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             fun text(s: String, x: Int) = PixelFont.draw(c, renderer.paint, s, left + x, y, color, 1)
                         text(p.role.name, 30)
             text("OVR ${p.overall}", 46)
+            text("ST${p.sta}", 76)
             renderer.number(c, p.number.toString(), left + (if (sub) 6 else 0) + 4, y, p.tier, clock)
             if (health == Health.OUT) text("INJURED - OUT", 98)
             else p.keyStats().forEachIndexed { n, (name, value) -> text("$name $value", 98 + n * 48) }
@@ -728,55 +775,68 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     // ---- input ----
 
     private fun stickShown(play: PlaySim) =
-        play.phase == Phase.CARRY && play.carrier?.offense == true
+        play.phase == Phase.CARRY && play.carrier?.offense == true ||
+            play.phase == Phase.DROPBACK && !play.isRunPlay
 
     private fun stickPress(id: Int, x: Float, y: Float): Boolean {
         val play = sim ?: return false
         if (screen != Screen.PLAY || !stickShown(play) || hypot(x - JOY_X, y - JOY_Y) > Renderer.JOY_RADIUS + 12) return false
+        // A second finger tapping a held stick switches the passer's gait.
+        if (joyPointer >= 0) {
+            if (play.phase == Phase.DROPBACK) play.qbSprint = !play.qbSprint
+            return true
+        }
         joyPointer = id
         joyDx = 0f; joyDy = 0f
+        joyPeakX = 0f; joyPeakY = 0f
         joyHeld = 0f
-        joyUsed = false
+        joyAway = 0f
         joyRunning = false
         return true
     }
 
-    /** Flick up or down to spin, ahead to truck, back to hurdle. Held still, it becomes a movement stick. */
     private fun stickMove(x: Float, y: Float) {
-        val play = sim ?: return
         val dx = x - JOY_X
         val dy = y - JOY_Y
         val d = hypot(dx, dy)
         val k = if (d > 14f) 14f / d else 1f
         joyDx = dx * k; joyDy = dy * k
-        if (joyRunning || joyUsed || d < 13f) return
-        joyUsed = true
-        when {
-            abs(dy) > abs(dx) -> play.skillMove(Move.SPIN, if (dy > 0) 1f else -1f)
-            // The offense runs right to left.
-            dx < 0 -> play.skillMove(Move.TRUCK)
-            else -> play.skillMove(Move.HURDLE)
-        }
+        if (d >= FLICK_REACH && d > hypot(joyPeakX, joyPeakY)) { joyPeakX = dx; joyPeakY = dy }
     }
 
+    /** A quick flick is a move; anything held turns into steering. The passer steers at once. */
     private fun updateStick(play: PlaySim, dt: Float) {
         if (joyPointer >= 0 && !stickShown(play)) joyPointer = -1
         if (joyPointer < 0) { joyRunning = false; play.steer = null; return }
+        joyHeld += dt
+        val d = hypot(joyDx, joyDy)
         if (!joyRunning) {
-            if (joyUsed || hypot(joyDx, joyDy) > 6f) return
-            joyHeld += dt
-            if (joyHeld < HOLD_SECONDS) return
-            joyRunning = true
+            val flicked = joyPeakX != 0f || joyPeakY != 0f
+            if (flicked) joyAway += dt
+            joyRunning = if (play.phase == Phase.DROPBACK) d > 4f
+                else joyAway >= DRAG_SECONDS || !flicked && joyHeld >= HOLD_SECONDS
+            if (!joyRunning) return
         }
-        val dead = hypot(joyDx, joyDy) < 3f
         // Screen left is downfield.
-        play.steer = if (dead) 0f to 0f else (-joyDx / 14f) to (joyDy / 14f)
+        play.steer = if (d < 3f) 0f to 0f else (-joyDx / 14f) to (joyDy / 14f)
     }
 
     private fun stickRelease() {
-        // A quick tap is a stiff arm.
-        if (!joyUsed && !joyRunning && hypot(joyDx, joyDy) < 8f) sim?.skillMove(Move.STIFF_ARM)
-        sim?.steer = null
+        val play = sim
+        if (play != null && play.phase == Phase.DROPBACK) {
+            // Letting go plants his feet and goes back to walking; a plain tap switches gait.
+            if (joyRunning) play.qbSprint = false
+            else if (joyHeld < HOLD_SECONDS) play.qbSprint = !play.qbSprint
+        } else if (play != null && !joyRunning) {
+            when {
+                joyPeakX == 0f && joyPeakY == 0f -> play.skillMove(Move.STIFF_ARM)
+                abs(joyPeakY) > abs(joyPeakX) -> play.skillMove(Move.SPIN, if (joyPeakY > 0) 1f else -1f)
+                // The offense runs right to left.
+                joyPeakX < 0 -> play.skillMove(Move.TRUCK)
+                else -> play.skillMove(Move.HURDLE)
+            }
+        }
+        play?.steer = null
         joyRunning = false
         joyPointer = -1
         joyDx = 0f; joyDy = 0f
@@ -855,6 +915,20 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         aiming = false
     }
 
+    private fun beginTouch(id: Int, x: Float, y: Float) {
+        if (press(x, y)) return
+        activePointer = id
+        touching = true
+        gestureUsed = false
+        aiming = false
+        grabbedQb = false
+        downX = x; downY = y; dragX = x; dragY = y
+        sliding = screen == Screen.MENU && y in 137f..165f && abs(x - renderer.width / 2) < 65
+        if (sliding) slide(x)
+        if (screen == Screen.KICK) kick?.tap()
+        if (screen == Screen.PLAY) onPress()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -862,24 +936,17 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 val x = bufferX(event, 0)
                 val y = bufferY(event, 0)
                 joyPointer = -1
-                if (stickPress(event.getPointerId(0), x, y)) { touching = false; return true }
-                if (press(x, y)) { touching = false; return true }
-                activePointer = event.getPointerId(0)
-                touching = true
-                gestureUsed = false
-                aiming = false
-                grabbedQb = false
-                downX = x; downY = y; dragX = x; dragY = y
-                sliding = screen == Screen.MENU && y in 137f..165f && abs(x - renderer.width / 2) < 65
-                if (sliding) slide(x)
-                if (screen == Screen.KICK) kick?.tap()
-                if (screen == Screen.PLAY) onPress()
+                touching = false
+                if (!stickPress(event.getPointerId(0), x, y)) beginTouch(event.getPointerId(0), x, y)
             }
             // A second finger works the buttons while the first one is aiming.
             MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = event.actionIndex
-                if (!stickPress(event.getPointerId(i), bufferX(event, i), bufferY(event, i)))
-                    secondFinger(bufferX(event, i), bufferY(event, i))
+                val id = event.getPointerId(i)
+                val x = bufferX(event, i)
+                val y = bufferY(event, i)
+                // With a thumb on the stick, the other hand still aims and swipes.
+                if (!stickPress(id, x, y)) if (touching) secondFinger(x, y) else beginTouch(id, x, y)
             }
             MotionEvent.ACTION_MOVE -> {
                 val j = if (joyPointer >= 0) event.findPointerIndex(joyPointer) else -1
@@ -960,7 +1027,11 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         const val PLAY_CLOCK = 30f
         const val JOY_X = 36
         const val JOY_Y = 164
-        const val HOLD_SECONDS = 0.35f
+        const val HOLD_SECONDS = 0.3f
+        /** A stick dragged and kept down this long steers instead of flicking. */
+        const val DRAG_SECONDS = 0.17f
+        const val FLICK_REACH = 9f
+        const val HINT_SECONDS = 3f
         /** How long the X factor counters show before the snap. */
         const val TRACKER_SECONDS = 4.5f
         /** Multipliers on the NFL rate: high is lively but doesn't decide games. */

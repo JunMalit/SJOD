@@ -42,6 +42,29 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
     var celebrating = false
     /** Injured: he stays down. */
     var hurt = false
+    /** 0..1, how long he can run flat out before fading. */
+    var endurance = 0.5f
+    /** Seconds of hard running not yet recovered from. */
+    private var wind = 0f
+    private var slowDepth = 0f
+    private var slowLeft = 0f
+    private var slowFor = 1f
+    /** Knocks him off his stride: [depth] of his speed and burst is lost, returning over [seconds]. */
+    fun slow(depth: Float, seconds: Float) {
+        slowDepth = depth; slowFor = seconds; slowLeft = seconds
+    }
+    /** Share of top speed left in the tank. */
+    val gas: Float get() {
+        val over = wind - (1.2f + endurance * 4f)
+        return if (over <= 0f) 1f else 1f - min(over * 0.05f, 0.24f - 0.15f * endurance)
+    }
+    /** 1 on fire, -1 iced. */
+    var mood = 0
+    /** Flames (1) or snow (-1) puffing off him for [sparkTime] more seconds. */
+    var spark = 0
+    var sparkTime = 0f
+    /** Seconds left in a leap for the ball. */
+    var leap = 0f
     /** Who he is; set when he lines up. */
     var slot = 0
     lateinit var player: Player
@@ -154,12 +177,19 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
             moveTime -= dt
             if (moveTime <= 0f || act != Act.UP) move = null
         }
+        if (sparkTime > 0f) sparkTime -= dt
+        if (leap > 0f) leap -= dt
         if (stun > 0f) stun -= dt
         if (throwPose > 0f) throwPose -= dt
         if (noBlock > 0f) noBlock -= dt
         if (ballCool > 0f) ballCool -= dt
+        if (slowLeft > 0f) slowLeft -= dt
+        val legs = if (slowLeft > 0f) 1f - slowDepth * (slowLeft / slowFor) else 1f
+        wind = if (hypot(vx, vy) > speed * 0.6f) wind + dt * (if (has(Ability.MOTOR)) 0.5f else 1f)
+            else (wind - dt * 1.5f).coerceAtLeast(0f)
+        val burst = accel * legs
         if (act == Act.UP) {
-            val slow = if (stun > 0f) 0.35f else 1f
+            val slow = (if (stun > 0f) 0.35f else 1f) * legs * gas
             val dx = wantX * slow - vx
             val dy = wantY * slow - vy
             val v = hypot(vx, vy)
@@ -168,7 +198,7 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
                 val ux = vx / v
                 val uy = vy / v
                 val grip = 15f + agility * 10f
-                val along = (dx * ux + dy * uy).coerceIn(-grip * dt, accel * dt)
+                val along = (dx * ux + dy * uy).coerceIn(-grip * dt, burst * dt)
                 // The faster he runs, the wider the turn.
                 val turn = grip * dt * (1f - (v - 5f).coerceIn(0f, 4f) * 0.07f)
                 val across = (dy * ux - dx * uy).coerceIn(-turn, turn)
@@ -176,7 +206,7 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
                 vy += uy * along + ux * across
             } else {
                 val d = hypot(dx, dy)
-                val k = if (d > accel * dt) accel * dt / d else 1f
+                val k = if (d > burst * dt) burst * dt / d else 1f
                 vx += dx * k
                 vy += dy * k
             }
@@ -192,7 +222,7 @@ class Actor(var role: Role, val offense: Boolean, var x: Float, var y: Float, sp
                 else { act = Act.UP; pancaked = false; stun = 0.15f }
             }
         }
-        x = (x + vx * dt).coerceIn(-9f, 109f)
+        x = (x + vx * dt).coerceIn(-9f, GOAL + 9f)
         y = (y + vy * dt).coerceIn(-2f, FIELD_WIDTH + 2f)
         stride += hypot(vx, vy) * dt
         val i = steps % TRAIL * 4

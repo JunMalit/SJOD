@@ -128,7 +128,7 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         // Positive leverage favours the blocker.
         a.leverage += (rng.nextFloat() - 0.5f) * dt * 5f
         a.leverage *= 1f - dt * 0.6f
-        val edge = a.strength() - d.strength() + a.leverage + if (isRunPlay) 0.25f else 0f
+        val edge = a.strength() - d.strength() + a.leverage + if (isRunPlay) 0.18f else 0f
 
         // Push toward where the defender wants to go, or away from it.
         val gx = c?.x ?: qb.x
@@ -168,12 +168,15 @@ internal fun PlaySim.updateBlocks(dt: Float) {
         when {
             roll < (0.014f + edge * 0.03f) && !d.inZone(Zone.UNSTOPPABLE) -> {
                 facts.pancaked.add(d)
+                facts.pancakers.add(a)
                 d.knockDown(1.7f, pancake = true)
                 hurt(d, 0.025f)
                 call("PANCAKE!")
             }
             roll < 0.02f + (0.008f - edge * 0.025f).coerceAtLeast(0f) -> {
                 a.knockDown(1.5f, pancake = true)
+                facts.floored.add(a)
+                facts.pancakers.add(d)
                 hurt(a, 0.025f)
                 d.noBlock = 1f
             }
