@@ -26,6 +26,7 @@ import io.github.pixelgridiron.engine.DriveEvent
 import io.github.pixelgridiron.engine.Kick
 import io.github.pixelgridiron.engine.League
 import io.github.pixelgridiron.engine.Match
+import io.github.pixelgridiron.engine.MatchDay
 import io.github.pixelgridiron.engine.Move
 import io.github.pixelgridiron.engine.lateralTo
 import io.github.pixelgridiron.engine.Adjust
@@ -73,7 +74,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private var screen = Screen.MENU
     private val season = SeasonScreens(renderer,
         { c, cx, y, w, label, h, action -> button(c, cx, y, w, label, h, action) },
-        { INJURY_RATES[injuryLevel] }) { screen = Screen.MENU }
+        { INJURY_RATES[injuryLevel] }, java.io.File(context.filesDir, "career.sjod"),
+        { day -> startSeasonGame(day) }) { screen = Screen.MENU }
+    /** Set while you play a season game yourself. */
+    private var matchDay: MatchDay? = null
     private var lastDragX = 0f
     private var pausedFrom = Screen.PLAY
     private var quarterMinutes = 2
@@ -163,7 +167,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         when (screen) {
             Screen.MENU -> return false
             Screen.SEASON -> if (!season.back()) screen = Screen.MENU
-            Screen.HELP, Screen.FINAL, Screen.TEAMS -> screen = Screen.MENU
+            Screen.HELP, Screen.TEAMS -> screen = Screen.MENU
+            Screen.FINAL -> if (matchDay != null) leaveSeasonGame() else screen = Screen.MENU
             Screen.PAUSED -> screen = pausedFrom
             Screen.SETTINGS -> screen = settingsFrom
             Screen.COACH -> screen = Screen.PLAY
@@ -222,14 +227,26 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         startMatch(home, away)
     }
 
-    private fun startMatch(home: String, away: String) {
+    private fun startSeasonGame(day: MatchDay) {
+        val team = season.team ?: return
+        startMatch(team, day.opponent, day)
+    }
+
+    private fun leaveSeasonGame() {
+        matchDay = null
+        season.open()
+        screen = Screen.SEASON
+    }
+
+    private fun startMatch(home: String, away: String, day: MatchDay? = null) {
+        matchDay = day
         HOME = uniform(home)
         AWAY = uniform(away, clash(home, away))
-        match = Match(quarterMinutes * 60, difficulty)
+        match = Match(quarterMinutes * 60, season.difficulty.takeIf { day != null } ?: difficulty)
         match.flagRate = FLAG_RATES[flagLevel]
-        rosters = Rosters(League.seed, home, away)
+        rosters = day?.rosters ?: Rosters(League.seed, home, away)
         rosters.quarterSeconds = match.quarterSeconds
-        match.cpuEdge = 1f + (League.ratings(away).offense - League.ratings(home).defense) * 0.008f
+        match.cpuEdge = day?.cpuEdge ?: (1f + (League.ratings(away).offense - League.ratings(home).defense) * 0.008f)
         lastSpots = null
         booth.reset(home, away)
         playedSeconds = 0f
@@ -243,8 +260,12 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private fun finishMatch() {
         screen = Screen.FINAL
         booth.over(match)
-        League.reroll()
-        ratingCache.clear()
+        val day = matchDay
+        if (day != null) season.record(day, match.playerScore, match.cpuScore)
+        else {
+            League.reroll()
+            ratingCache.clear()
+        }
     }
 
     /** Decides which screen comes next from the state of the match. */
@@ -575,8 +596,11 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 val word = if (match.playerScore > match.cpuScore) "YOU WIN!" else "YOU LOSE"
                 title(c, word, 36, 5)
                 title(c, "FINAL  ${match.playerScore} - ${match.cpuScore}", 84, 2, CREAM)
-                button(c, mid, 122, 110, "PLAY AGAIN", 24) { startMatch(HOME.name, AWAY.name) }
-                button(c, mid, 154, 110, "MAIN MENU", 24) { screen = Screen.MENU }
+                if (matchDay != null) button(c, mid, 140, 110, "CONTINUE", 24) { leaveSeasonGame() }
+                else {
+                    button(c, mid, 122, 110, "PLAY AGAIN", 24) { startMatch(HOME.name, AWAY.name) }
+                    button(c, mid, 154, 110, "MAIN MENU", 24) { screen = Screen.MENU }
+                }
             }
             Screen.COACH -> drawCoach(c)
             Screen.ROSTER -> drawRoster(c)
@@ -588,7 +612,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 title(c, "PAUSED", 50, 4)
                 button(c, mid, 96, 110, "RESUME", 24) { screen = pausedFrom }
                 button(c, mid, 126, 110, "SETTINGS", 24) { openSettings() }
-                button(c, mid, 156, 110, "QUIT GAME", 24) { screen = Screen.MENU }
+                button(c, mid, 156, 110, "QUIT GAME", 24) {
+                    if (matchDay != null) leaveSeasonGame() else screen = Screen.MENU
+                }
             }
         }
     }

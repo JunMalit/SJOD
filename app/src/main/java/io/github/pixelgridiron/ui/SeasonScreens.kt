@@ -1,42 +1,36 @@
 package io.github.pixelgridiron.ui
 
 import android.graphics.Canvas
-import io.github.pixelgridiron.engine.Difficulty
-import io.github.pixelgridiron.engine.Draft
-import io.github.pixelgridiron.engine.NewsKind
-import io.github.pixelgridiron.engine.Pro
-import io.github.pixelgridiron.engine.STAT_NAMES
-import io.github.pixelgridiron.engine.keyIndexes
-import io.github.pixelgridiron.engine.stats
-import io.github.pixelgridiron.engine.League
-import io.github.pixelgridiron.engine.Prospect
-import io.github.pixelgridiron.engine.Role
-import io.github.pixelgridiron.engine.Season
-import io.github.pixelgridiron.engine.SeasonGame
-import io.github.pixelgridiron.engine.SimDifficulty
-import io.github.pixelgridiron.engine.Tier
+import io.github.pixelgridiron.engine.*
+import java.io.File
 
 typealias AddButton = (c: Canvas, cx: Int, y: Int, w: Int, label: String, h: Int, action: () -> Unit) -> Unit
 
-private enum class Page { PREVIEW, GAME_LEVEL, SIM_LEVEL, TEAM, HUB, ROSTER, PLAYER, OFFICE, STUB, DRAFT, PROSPECT, RESULTS, NEWS, TODO }
+private enum class Page { TITLE, GAME_LEVEL, SIM_LEVEL, TEAM, INTRO, HUB, ROSTER, PLAYER, STANDINGS, NEWS,
+    REVIEW, OFFERS, MARKET, DRAFT, PROSPECT, RESULTS, TRADE, OFFICE, STAFF, HISTORY, GUIDE }
 
-/** Every season mode screen. Held in memory only. */
+/** Every season mode screen. The career is written to [saveFile] after each change. */
 class SeasonScreens(private val renderer: Renderer, private val button: AddButton,
-                    private val injuryScale: () -> Float, private val exit: () -> Unit) {
-    private var page = Page.PREVIEW
-    private var made: Season? = null
-    private val season: Season get() = made
-        ?: Season("KC", gameLevel, simLevel, injuryScale = injuryScale).also { made = it }
+                    private val injuryScale: () -> Float, private val saveFile: File,
+                    private val play: (MatchDay) -> Unit, private val exit: () -> Unit) {
+    private var page = Page.TITLE
+    private var career: Season? = null
+    /** Only used on pages that can't be reached without a career. */
+    private val season: Season get() = career!!
+    val team: String? get() = career?.team
+    val difficulty: Difficulty? get() = career?.gameDifficulty
+
     private var gameLevel = Difficulty.NORMAL
     private var simLevel = SimDifficulty.PRO
     private var secretTaps = 0
     private var teamPick = 0
     private var scroll: Float? = null
     private var tab = 0
-    private var benchPage = 0
+    private var listPage = 0
     private var player: Pro? = null
+    private var cameFrom = Page.ROSTER
     private var note = ""
-    private var stub = 0
+    private var confirm = ""
     private var draft: Draft? = null
     private var resultRound = 1
     private var resultPage = 0
@@ -46,26 +40,71 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
     private var gradeFilter = 0
     private var chosen: Prospect? = null
     private var newsPage = 0
-    private var todoPage = 0
+    private var partner = 0
+    private val give = mutableSetOf<Any>()
+    private val get = mutableSetOf<Any>()
+    private var givePage = 0
+    private var getPage = 0
+    private var inspect = false
+    private var hiringOffense = true
 
     private val w get() = renderer.width
     private val mid get() = renderer.width / 2
 
-    fun open() { page = Page.PREVIEW }
+    fun open() {
+        if (career == null) career = load()
+        note = ""
+        if (career == null || page == Page.TITLE) page = Page.TITLE else go(Page.HUB)
+    }
 
-    private fun go(to: Page) { page = to; note = "" }
+    private fun load(): Season? = try {
+        if (saveFile.exists()) SaveGame.read(saveFile.readText(), injuryScale) else null
+    } catch (e: Exception) { null }
+
+    private fun save() {
+        val s = career ?: return
+        try {
+            val temp = File(saveFile.path + ".tmp")
+            temp.writeText(SaveGame.write(s))
+            if (!temp.renameTo(saveFile)) saveFile.writeText(temp.readText())
+        } catch (e: Exception) {
+            note = "COULD NOT SAVE!"
+        }
+    }
+
+    /** A game you played yourself is over. */
+    fun record(day: MatchDay, us: Int, them: Int) {
+        val s = career ?: return
+        day.settle(s)
+        s.simulateWeek(us, them)
+        scroll = null
+        newsPage = 0
+        save()
+    }
+
+    private fun go(to: Page) { page = to; note = ""; confirm = ""; listPage = 0 }
+
+    private fun showPlayer(p: Pro) {
+        cameFrom = page
+        val keep = listPage
+        player = p
+        go(Page.PLAYER)
+        listPage = keep
+    }
 
     /** Returns false when already on the first page. */
     fun back(): Boolean {
         when (page) {
-            Page.PREVIEW -> return false
-            Page.PLAYER -> go(Page.ROSTER)
-            Page.STUB -> go(Page.OFFICE)
-            Page.RESULTS, Page.PROSPECT -> go(Page.DRAFT)
-            Page.ROSTER, Page.OFFICE, Page.DRAFT, Page.NEWS -> go(Page.HUB)
+            Page.TITLE -> return false
+            Page.GAME_LEVEL -> go(Page.TITLE)
             Page.SIM_LEVEL -> go(Page.GAME_LEVEL)
             Page.TEAM -> go(Page.SIM_LEVEL)
-            else -> go(Page.PREVIEW)
+            Page.HUB -> go(Page.TITLE)
+            Page.PLAYER -> { val keep = listPage; go(cameFrom); listPage = keep }
+            Page.RESULTS, Page.PROSPECT -> go(Page.DRAFT)
+            Page.OFFERS -> go(Page.REVIEW)
+            Page.STAFF, Page.HISTORY, Page.GUIDE -> go(Page.OFFICE)
+            else -> go(Page.HUB)
         }
         return true
     }
@@ -83,10 +122,19 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
     private fun btn(c: Canvas, cx: Int, y: Int, width: Int, label: String, h: Int = 16, action: () -> Unit) =
         button(c, cx, y, width, label, h, action)
 
+    /** Runs [action] on the second tap. */
+    private fun twice(key: String, action: () -> Unit) {
+        if (confirm == key) { confirm = ""; note = ""; action() }
+        else { confirm = key; note = "TAP AGAIN TO CONFIRM." }
+    }
+
+    private fun money(v: Float) = "$${Math.round(v * 10) / 10f}M"
+
     fun draw(c: Canvas) {
         renderer.fill(c, 0, 0, w, 200, NAVY)
+        if (career == null && page > Page.TEAM) page = Page.TITLE
         when (page) {
-            Page.PREVIEW -> preview(c)
+            Page.TITLE -> titlePage(c)
             Page.GAME_LEVEL -> {
                 center(c, "FIRST: HOW HARD ARE THE GAMES?", 20, GOLD)
                 Difficulty.values().forEachIndexed { i, d ->
@@ -95,65 +143,42 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
                 btn(c, mid, 176, 80, "BACK") { back() }
             }
             Page.SIM_LEVEL -> simPage(c)
-            Page.TEAM -> {
-                center(c, "PICK YOUR CLUB", 20, GOLD, 2)
-                val abbr = League.teams[teamPick].abbr
-                val team = uniform(abbr)
-                renderer.fill(c, mid - 31, 60, 62, 30, team.jersey)
-                renderer.fill(c, mid - 31, 90, 62, 8, team.helmet)
-                center(c, abbr, 70, CREAM, 2)
-                val n = League.teams.size
-                btn(c, mid - 60, 68, 26, "<", 20) { teamPick = (teamPick + n - 1) % n }
-                btn(c, mid + 60, 68, 26, ">", 20) { teamPick = (teamPick + 1) % n }
-                btn(c, mid, 120, 130, "START SEASON", 22) {
-                    made = Season(abbr, gameLevel, simLevel, injuryScale = injuryScale)
-                    draft = null
-                    scroll = null
-                    go(Page.HUB)
-                }
-                btn(c, mid, 176, 80, "BACK") { back() }
-            }
+            Page.TEAM -> teamPage(c)
+            Page.INTRO -> intro(c)
             Page.HUB -> hub(c)
             Page.ROSTER -> roster(c)
             Page.PLAYER -> playerPage(c)
-            Page.OFFICE -> {
-                center(c, "${season.team} FRONT OFFICE", 6, GOLD, 2)
-                STUBS.forEachIndexed { i, s ->
-                    btn(c, mid + if (i % 2 == 0) -72 else 72, 30 + i / 2 * 32, 136, s.first, 26) { stub = i; go(Page.STUB) }
-                }
-                btn(c, mid, 176, 80, "BACK") { back() }
-            }
-            Page.STUB -> {
-                val (name, lines) = STUBS[stub]
-                center(c, name, 14, GOLD, 2)
-                renderer.panel(c, mid - 140, 36, 280, 92, OUTLINE)
-                lines.forEachIndexed { i, line -> center(c, line, 46 + i * 16) }
-                btn(c, mid - 56, 136, 104, "APPROVE", 18) { note = "APPROVED. NOTHING CHANGES YET." }
-                btn(c, mid + 56, 136, 104, "DECLINE", 18) { note = "DECLINED. NOTHING CHANGES YET." }
-                center(c, note, 162, GREY)
-                btn(c, mid, 176, 80, "BACK") { back() }
-            }
+            Page.STANDINGS -> standings(c)
+            Page.NEWS -> newsPage(c)
+            Page.REVIEW -> review(c)
+            Page.OFFERS -> offers(c)
+            Page.MARKET -> market(c)
             Page.DRAFT -> draftPage(c)
             Page.PROSPECT -> prospectPage(c)
             Page.RESULTS -> results(c)
-            Page.NEWS -> newsPage(c)
-            Page.TODO -> {
-                center(c, "BEFORE SEASON MODE IS READY", 6, GOLD)
-                TODO.drop(todoPage * 9).take(9).forEachIndexed { i, line -> text(c, line, mid - 140, 24 + i * 15) }
-                val pages = (TODO.size + 8) / 9
-                btn(c, mid - 60, 176, 100, "PAGE ${todoPage + 1}/$pages") { todoPage = (todoPage + 1) % pages }
-                btn(c, mid + 60, 176, 100, "BACK") { back() }
-            }
+            Page.TRADE -> trade(c)
+            Page.OFFICE -> office(c)
+            Page.STAFF -> staff(c)
+            Page.HISTORY -> history(c)
+            Page.GUIDE -> guide(c)
         }
     }
 
-    private fun preview(c: Canvas) {
-        center(c, "SEASON MODE PREVIEW", 8, GOLD, 2)
-        center(c, "IN PROGRESS. NOTHING IS SAVED YET.", 26, GREY)
-        val items = listOf("NEW SEASON SETUP" to Page.GAME_LEVEL, "SEASON MAIN SCREEN" to Page.HUB,
-            "HEADLINES" to Page.NEWS, "ROSTER" to Page.ROSTER, "MAIN OFFICE" to Page.OFFICE,
-            "DRAFT" to Page.DRAFT, "WHAT'S LEFT TO BUILD" to Page.TODO)
-        items.forEachIndexed { i, (label, to) -> btn(c, mid, 37 + i * 19, 150, label, 17) { go(to) } }
+    // ---- setup ----
+
+    private fun titlePage(c: Canvas) {
+        center(c, "SEASON MODE", 14, GOLD, 3)
+        val s = career
+        if (s != null) {
+            center(c, "${s.team}  -  YEAR ${s.year}  -  ${s.record}", 46, CREAM, 2)
+            btn(c, mid, 70, 150, "CONTINUE CAREER", 26) { go(Page.HUB) }
+            btn(c, mid, 102, 150, "NEW CAREER", 20) { twice("new") { go(Page.GAME_LEVEL) } }
+            center(c, if (confirm == "new") "THIS REPLACES YOUR SAVED CAREER." else "", 130, RED)
+        } else {
+            center(c, "A BAD TEAM. A NEW COACH. YOUR MOVE.", 46, GREY)
+            btn(c, mid, 70, 150, "NEW CAREER", 26) { go(Page.GAME_LEVEL) }
+        }
+        center(c, note, 142, CREAM)
         btn(c, mid, 176, 80, "MAIN MENU") { exit() }
     }
 
@@ -178,77 +203,179 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         btn(c, mid, 176, 80, "BACK") { back() }
     }
 
-    private fun hub(c: Canvas) {
-        val s = season
-        center(c, "${s.team}  ${s.record}", 4, GOLD, 2)
-        center(c, "YEAR ${s.year}  -  SIM: ${s.sim.label}  -  GAMES: ${s.gameDifficulty.name}", 18, GREY)
-        val card = 84
-        val max = ((s.schedule.size - 1) * card).toFloat()
-        val at = (scroll ?: (s.week.coerceAtMost(s.schedule.size - 1) * card).toFloat()).coerceIn(0f, max)
-        scroll = at
-        s.schedule.forEachIndexed { i, g ->
-            val x = mid + i * card - at.toInt()
-            if (x > -card && x < w + card) gameCard(c, g, x, i == s.week)
+    private fun teamPage(c: Canvas) {
+        center(c, "WHO HIRES YOU?", 20, GOLD, 2)
+        val abbr = League.teams[teamPick].abbr
+        val team = uniform(abbr)
+        renderer.fill(c, mid - 31, 60, 62, 30, team.jersey)
+        renderer.fill(c, mid - 31, 90, 62, 8, team.helmet)
+        center(c, abbr, 70, CREAM, 2)
+        val n = League.teams.size
+        btn(c, mid - 60, 68, 26, "<", 20) { teamPick = (teamPick + n - 1) % n }
+        btn(c, mid + 60, 68, 26, ">", 20) { teamPick = (teamPick + 1) % n }
+        center(c, "EVERY ROSTER IN THE LEAGUE IS NEW.", 104, GREY)
+        btn(c, mid, 120, 130, "START CAREER", 22) {
+            career = newCareer(abbr, gameLevel, simLevel, injuryScale = injuryScale)
+            draft = null
+            scroll = null
+            go(Page.INTRO)
+            save()
         }
-        center(c, "SWIPE FOR PAST AND COMING WEEKS", 104, GREY)
-        if (!s.over) {
-            btn(c, mid - 96, 114, 92, "PLAY - SOON", 18) { note = "PLAYABLE SEASON GAMES ARE NOT WIRED UP YET." }
-            btn(c, mid, 114, 92, "SIM WEEK", 18) { s.simulateWeek(); scroll = null; newsPage = 0 }
-            btn(c, mid + 96, 114, 92, "SIM SEASON", 18) { while (!s.over) s.simulateWeek(); scroll = null; newsPage = 0 }
-        } else btn(c, mid, 114, 180, "SEASON OVER - GO TO THE DRAFT", 18) { go(Page.DRAFT) }
-        btn(c, mid - 111, 140, 70, "ROSTER", 20) { go(Page.ROSTER) }
-        btn(c, mid - 37, 140, 70, "HEADLINES", 20) { newsPage = 0; go(Page.NEWS) }
-        btn(c, mid + 37, 140, 70, "OFFICE", 20) { go(Page.OFFICE) }
-        btn(c, mid + 111, 140, 70, if (s.over) "DRAFT" else "MOCK DRAFT", 20) { go(Page.DRAFT) }
-        center(c, note, 165, CREAM)
         btn(c, mid, 176, 80, "BACK") { back() }
     }
 
-    private fun gameCard(c: Canvas, g: SeasonGame, x: Int, current: Boolean) {
-        renderer.panel(c, x - 40, 30, 80, 70, if (current) 0xFF3F7A45.toInt() else OUTLINE)
-        center(c, "WEEK ${g.week}", 36, GOLD, x = x)
-        val opp = g.opponent
-        if (opp == null) { center(c, "BYE", 58, GREY, 2, x); return }
-        center(c, (if (g.home) "VS " else "AT ") + opp, 52, CREAM, 2, x)
-        val us = g.us
-        val them = g.them
-        if (us != null && them != null) center(c, "${if (us > them) "W" else "L"} $us-$them", 76, if (us > them) GREEN else RED, 2, x)
-        else center(c, if (current) "UP NEXT" else "SCHEDULED", 80, if (current) CREAM else GREY, x = x)
+    private fun intro(c: Canvas) {
+        val s = season
+        center(c, "WELCOME TO ${s.team}", 10, GOLD, 2)
+        listOf("THE LAST COACH WAS FIRED AT ${s.record}.",
+            "ONE GAME IS LEFT. THE PLAYOFFS ARE GONE.",
+            "",
+            "THE ROSTER IS THIN, BUT A FEW MEN ARE WORTH A LOT.",
+            "SEVERAL CONTRACTS RUN OUT AFTER THIS GAME:",
+            "KEEP THEM, OR KEEP THE MONEY.",
+            "YOU HOLD EVERY ONE OF YOUR DRAFT PICKS.",
+            "",
+            "BUILD A WINNER HERE, OR EARN A BETTER OFFER.",
+        ).forEachIndexed { i, line -> center(c, line, 34 + i * 12) }
+        btn(c, mid, 158, 130, "TO THE BUILDING", 24) { go(Page.HUB) }
     }
+
+    // ---- hub ----
+
+    private fun hub(c: Canvas) {
+        val s = season
+        center(c, "${s.team}  ${s.record}", 4, GOLD, 2)
+        center(c, "YEAR ${s.year}   OVR ${s.mine.rating}   CAP ROOM ${money(s.capRoom)}   OWNER ${s.confidence}%", 18, GREY)
+        val card = 84
+        val weeks = maxOf(s.schedule.size, 1)
+        val max = ((weeks - 1) * card).toFloat()
+        val at = (scroll ?: (s.week.coerceAtMost(weeks - 1) * card).toFloat()).coerceIn(0f, max)
+        scroll = at
+        s.schedule.indices.forEach { i ->
+            val x = mid + i * card - at.toInt()
+            if (x > -card && x < w + card) gameCard(c, i, x)
+        }
+        val g = s.nextGame
+        center(c, when {
+            s.over -> "${s.champion} WON THE CHAMPIONSHIP."
+            s.playoffs && g != null -> "PLAYOFFS: ${s.weekName(s.week)}. WIN OR GO HOME."
+            s.playoffs -> "YOUR SEASON IS OVER. THE PLAYOFFS GO ON."
+            s.eliminated(s.team) -> "ELIMINATED. PLAY FOR PRIDE."
+            else -> "SWIPE FOR PAST AND COMING WEEKS"
+        }, 104, if (s.playoffs && g != null) GOLD else GREY)
+        when (s.stage) {
+            Stage.IN_SEASON -> if (!s.over) {
+                if (g != null) btn(c, mid - 96, 114, 92, "PLAY GAME", 20) {
+                    s.matchDay()?.let { play(it) }
+                }
+                btn(c, mid, 114, 92, "SIM WEEK", 20) { advance(1) }
+                btn(c, mid + 96, 114, 92, if (s.playoffs) "SIM PLAYOFFS" else "SIM TO END", 20) {
+                    twice("sim") { advance(30) }
+                }
+            } else btn(c, mid, 114, 180, "END THE SEASON", 20) {
+                s.endSeason()
+                draft = null
+                go(Page.REVIEW)
+                save()
+            }
+            Stage.RESIGN -> btn(c, mid, 114, 180, "OFFSEASON: CONTRACTS", 20) { go(Page.REVIEW) }
+            Stage.FREE_AGENCY -> btn(c, mid, 114, 180, "OFFSEASON: FREE AGENCY", 20) { go(Page.MARKET) }
+            Stage.DRAFT -> btn(c, mid, 114, 180, "OFFSEASON: THE DRAFT", 20) { go(Page.DRAFT) }
+        }
+        btn(c, mid - 111, 138, 70, "ROSTER", 20) { go(Page.ROSTER) }
+        btn(c, mid - 37, 138, 70, "STANDINGS", 20) { tab = Season.conferenceOf(s.team); go(Page.STANDINGS) }
+        btn(c, mid + 37, 138, 70, "HEADLINES", 20) { newsPage = 0; go(Page.NEWS) }
+        btn(c, mid + 111, 138, 70, if (s.stage == Stage.DRAFT) "DRAFT" else "MOCK DRAFT", 20) { go(Page.DRAFT) }
+        center(c, note, 163, CREAM)
+        btn(c, mid - 82, 176, 78, if (s.offerParts() != null) "TRADES (1)" else "TRADES", 18) { openTrade(null) }
+        btn(c, mid, 176, 78, "OFFICE", 18) { go(Page.OFFICE) }
+        btn(c, mid + 82, 176, 78, "MAIN MENU", 18) { exit() }
+    }
+
+    private fun advance(weeks: Int) {
+        val s = season
+        var left = weeks
+        while (left-- > 0 && !s.over) s.simulateWeek()
+        scroll = null
+        newsPage = 0
+        save()
+    }
+
+    private fun gameCard(c: Canvas, at: Int, x: Int) {
+        val s = season
+        val g = s.game(at)
+        val current = at == s.week
+        renderer.panel(c, x - 40, 30, 80, 70, if (current) 0xFF3F7A45.toInt() else OUTLINE)
+        center(c, s.weekName(at), 36, GOLD, x = x)
+        if (g == null) {
+            center(c, if (at < Season.REGULAR_WEEKS) "BYE" else "OUT", 58, GREY, 2, x)
+            return
+        }
+        center(c, (if (g.home == s.team) "VS " else "AT ") + g.other(s.team), 52, CREAM, 2, x)
+        if (g.played) center(c, "${if (g.won(s.team)) "W" else "L"} ${g.score(s.team)}-${g.score(g.other(s.team))}",
+            76, if (g.won(s.team)) GREEN else RED, 2, x)
+        else center(c, "${s.record(g.other(s.team)).text}  ${if (current) "UP NEXT" else ""}", 80,
+            if (current) CREAM else GREY, x = x)
+    }
+
+    private fun standings(c: Canvas) {
+        val s = season
+        Season.CONFERENCES.forEachIndexed { i, name ->
+            btn(c, mid - 48 + i * 96, 3, 90, if (tab == i) "> $name <" else name) { tab = i }
+        }
+        s.standings(tab).forEachIndexed { i, r ->
+            val x = mid - 146 + i / 8 * 150
+            val y = 26 + i % 8 * 16
+            val color = if (r.team == s.team) GOLD else if (i < Season.SEEDS) CREAM else GREY
+            val diff = r.points - r.against
+            text(c, "${i + 1}.", x, y, color)
+            text(c, r.team, x + 16, y, color)
+            text(c, r.text, x + 40, y, color)
+            text(c, if (diff > 0) "+$diff" else "$diff", x + 72, y, color)
+            text(c, "OVR ${s.club(r.team).rating}", x + 100, y, color)
+        }
+        center(c, "THE TOP ${Season.SEEDS} REACH THE PLAYOFFS.", 160, GREY)
+        btn(c, mid, 176, 80, "BACK") { back() }
+    }
+
+    // ---- roster ----
 
     private fun height(inches: Int) = "${inches / 12}'${inches % 12}"
 
     private fun roster(c: Canvas) {
         val s = season
         listOf("OFFENSE", "DEFENSE", "BENCH").forEachIndexed { i, label ->
-            btn(c, mid - 96 + i * 96, 3, 90, if (tab == i) "> $label <" else label) { tab = i; benchPage = 0 }
+            btn(c, mid - 96 + i * 96, 3, 90, if (tab % 3 == i) "> $label <" else label) { tab = i; listPage = 0 }
         }
         val bench = s.bench
         val pages = maxOf(1, (bench.size + 11) / 12)
-        benchPage %= pages
-        val men = when (tab) {
+        listPage %= pages
+        val men = when (tab % 3) {
             0 -> s.starters.filter { it.player.role <= Role.OL }
             1 -> s.starters.filter { it.player.role > Role.OL }
-            else -> bench.drop(benchPage * 12).take(12)
+            else -> bench.drop(listPage * 12).take(12)
         }
         men.forEachIndexed { i, pro ->
             val p = pro.player
             val x = mid - 108 + i % 4 * 72
-            val y = 24 + i / 4 * 48
-            btn(c, x, y, 70, "", 46) { player = pro; go(Page.PLAYER) }
-            center(c, "#${p.number} ${p.role.name}", y + 5, CREAM, x = x)
-            center(c, "${p.overall}", y + 16, if (p.tier == Tier.NORMAL) CREAM else GOLD, 3, x)
+            val y = 22 + i / 4 * 50
+            btn(c, x, y, 70, "", 48) { showPlayer(pro) }
+            center(c, "#${p.number} ${p.role.name}", y + 4, CREAM, x = x)
+            center(c, "${p.overall}", y + 13, if (p.tier == Tier.NORMAL) CREAM else GOLD, 3, x)
+            center(c, pro.shortName.take(16), y + 31, CREAM, x = x)
             val tag = when {
                 !pro.healthy -> pro.status
+                pro.years <= 0 -> "EXPIRED"
                 pro.seasons == 0 -> "ROOKIE"
+                pro.years == 1 -> "LAST YEAR"
                 p.tier == Tier.XFACTOR -> "X FACTOR"
                 p.tier == Tier.STAR -> "STAR"
                 else -> ""
             }
-            center(c, tag, y + 36, if (pro.healthy) GOLD else RED, x = x)
+            center(c, tag, y + 40, if (pro.healthy) GOLD else RED, x = x)
         }
-        if (tab == 2) btn(c, mid - 56, 176, 100, "PAGE ${benchPage + 1}/$pages") { benchPage = (benchPage + 1) % pages }
-        btn(c, if (tab == 2) mid + 56 else mid, 176, 100, "BACK") { back() }
+        if (tab % 3 == 2) btn(c, mid - 56, 177, 100, "PAGE ${listPage + 1}/$pages") { listPage = (listPage + 1) % pages }
+        btn(c, if (tab % 3 == 2) mid + 56 else mid, 177, 100, "BACK") { back() }
     }
 
     /**
@@ -277,59 +404,298 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
 
     private fun playerPage(c: Canvas) {
         val pro = player ?: return go(Page.ROSTER)
+        val s = season
         val p = pro.player
-        center(c, "#${p.number} ${p.role.name}  -  ${p.overall} OVR", 4, GOLD, 2)
-        center(c, "AGE ${pro.age}   ${height(p.height)}   " +
+        center(c, "${pro.name}  -  ${p.overall} OVR", 4, GOLD, 2)
+        center(c, "#${p.number} ${p.role.name}   AGE ${pro.age}   ${height(p.height)}   " +
             if (pro.seasons == 0) "ROOKIE" else p.tier.name, 17)
         val room = (pro.shownPotential - p.overall).coerceAtLeast(0)
         val mystery = !pro.known
         gauge(c, "OVERALL", 29, p.overall, p.overall, p.overall + room, mystery, true)
         val keys = keyIndexes(p.role)
         p.stats().forEachIndexed { i, v ->
-            gauge(c, STAT_NAMES[i], 42 + i * 12, v, v, (v + room).coerceAtMost(99), mystery, i in keys)
+            gauge(c, STAT_NAMES[i], 41 + i * 11, v, v, (v + room).coerceAtMost(99), mystery, i in keys)
         }
-        center(c, p.ability?.let { "${it.label}: ${it.blurb}" } ?: "NO ABILITY YET", 128, GOLD)
-        p.zone?.let { center(c, "ZONE: ${it.buff} - ${it.objective}", 137, GOLD) }
-        val change = if (pro.gained >= 0) "+${pro.gained}" else "${pro.gained}"
-        center(c, if (pro.healthy) "OVR THIS SEASON: $change" else pro.status, 146, if (pro.healthy) GREY else RED)
-        listOf("CONTRACT", "TALK", "TRADE", "RELEASE").forEachIndexed { i, label ->
-            btn(c, mid - 108 + i * 72, 154, 68, label, 17) { note = "$label IS COMING SOON" }
+        center(c, p.ability?.let { "${it.label}: ${it.blurb}" } ?: "NO ABILITY", 121, GOLD)
+        p.zone?.let { center(c, "ZONE: ${it.buff} - ${it.objective}", 130, GOLD) }
+        val mine = pro in s.men
+        val free = pro in s.freeAgents
+        val deal = if (free || pro.years <= 0) "ASKING ${money(s.asking(pro))} FOR ${s.contractYears(pro)} YR"
+            else "${money(pro.salary)} A YEAR, ${pro.years} YR LEFT"
+        center(c, deal, 141)
+        center(c, if (!pro.healthy) pro.status else "CAP ROOM ${money(s.capRoom)}", 150, if (pro.healthy) GREY else RED)
+        if (mine && pro.years <= 0) btn(c, mid - 56, 160, 104, "RE-SIGN", 17) {
+            note = if (s.resign(pro)) { save(); "DONE. HE STAYS." } else "NOT ENOUGH CAP ROOM."
         }
-        center(c, note, 173, CREAM)
-        btn(c, mid, 181, 80, "BACK", 15) { back() }
+        if (mine && pro.years > 0 && s.tradesOpen) btn(c, mid - 56, 160, 104, "SHOP HIM", 17) { openTrade(pro) }
+        if (mine) btn(c, if (pro.years <= 0 || s.tradesOpen) mid + 56 else mid, 160, 104, "RELEASE", 17) {
+            twice("cut") {
+                if (s.cut(pro)) { save(); back() } else note = "HE IS YOUR ONLY ${p.role.name}."
+            }
+        }
+        if (free && s.stage == Stage.FREE_AGENCY) btn(c, mid, 160, 104, "SIGN", 17) { note = signNote(pro) }
+        center(c, note, 178, CREAM)
+        btn(c, mid, 185, 80, "BACK", 13) { back() }
+    }
+
+    // ---- offseason ----
+
+    private fun review(c: Canvas) {
+        val s = season
+        if (s.stage != Stage.RESIGN) return go(Page.HUB)
+        val h = s.history.lastOrNull()
+        center(c, "OFFSEASON - YEAR ${s.year}", 3, GOLD, 2)
+        if (h != null) center(c, "${h.team} WENT ${h.record}. ${h.finish}. CHAMPIONS: ${h.champion}", 16)
+        center(c, "OWNER CONFIDENCE ${s.confidence}%   CAP ROOM ${money(s.capRoom)}", 25,
+            if (s.capRoom < 0) RED else GREY)
+        val list = s.expiring
+        center(c, "EXPIRING CONTRACTS: RE-SIGN THEM OR THEY WALK", 35, GOLD)
+        val pages = maxOf(1, (list.size + 5) / 6)
+        listPage %= pages
+        list.drop(listPage * 6).take(6).forEachIndexed { i, p ->
+            val y = 44 + i * 18
+            btn(c, mid - 36, y, 224, "${p.player.role} ${p.shortName}  ${p.overall} OVR  AGE ${p.age}  ${money(s.asking(p))}", 16) {
+                showPlayer(p)
+            }
+            btn(c, mid + 114, y, 68, "RE-SIGN", 16) {
+                note = if (s.resign(p)) { save(); "${p.shortName} STAYS." } else "NOT ENOUGH CAP ROOM."
+            }
+        }
+        if (list.isEmpty()) center(c, "NOBODY LEFT TO DECIDE ON.", 90, GREY)
+        center(c, note, 154, CREAM)
+        if (pages > 1) btn(c, mid - 111, 166, 70, "PAGE ${listPage + 1}/$pages") { listPage = (listPage + 1) % pages }
+        if (s.offers.isNotEmpty()) btn(c, mid - 37, 166, 70, "JOB OFFERS") { go(Page.OFFERS) }
+        btn(c, mid + 74, 166, 140, "FREE AGENCY >") {
+            if (s.fired) go(Page.OFFERS) else twice("fa") {
+                s.startFreeAgency()
+                go(Page.MARKET)
+                save()
+            }
+        }
+        btn(c, mid, 184, 80, "BACK", 14) { back() }
+    }
+
+    private fun offers(c: Canvas) {
+        val s = season
+        center(c, if (s.fired) "YOU ARE OUT OF A JOB" else "JOB OFFERS", 8, GOLD, 2)
+        center(c, if (s.fired) "PICK YOUR NEXT CLUB." else "TAKE ONE, OR STAY WITH ${s.team}.", 26, GREY)
+        s.offers.forEachIndexed { i, abbr ->
+            val club = s.club(abbr)
+            val line = "$abbr   ${s.record(abbr).text}   OVR ${club.rating}   CAP ROOM ${money(s.cap - club.payroll)}"
+            btn(c, mid, 44 + i * 30, 240, line, 24) {
+                twice(abbr) { s.accept(abbr); draft = null; scroll = null; go(Page.REVIEW); save() }
+            }
+        }
+        center(c, note, 150, CREAM)
+        if (!s.fired) btn(c, mid, 176, 90, "BACK") { back() }
+    }
+
+    private fun signNote(p: Pro): String {
+        val s = season
+        return when {
+            s.refuses(p) -> "HE WON'T JOIN A LOSING CLUB."
+            s.sign(p) -> { save(); "${p.shortName} SIGNS!" }
+            s.men.size >= Season.ROSTER_MAX -> "YOUR ROSTER IS FULL."
+            else -> "NOT ENOUGH CAP ROOM."
+        }
+    }
+
+    private fun market(c: Canvas) {
+        val s = season
+        if (s.stage == Stage.DRAFT) return go(Page.DRAFT)
+        if (s.stage != Stage.FREE_AGENCY) return go(Page.HUB)
+        center(c, "FREE AGENCY  -  WAVE ${s.faWave + 1} OF 3", 3, GOLD)
+        center(c, "CAP ROOM ${money(s.capRoom)}   ROSTER ${s.men.size}/${Season.ROSTER_MAX}   NEEDS: " +
+            s.needs.joinToString(" ") { it.name }, 12, GREY)
+        btn(c, mid, 21, 80, "POS: ${roleFilter?.name ?: "ALL"}", 14) {
+            roleFilter = Role.values().getOrNull((roleFilter?.ordinal ?: -1) + 1)
+            listPage = 0
+        }
+        val list = s.freeAgents.filter { roleFilter == null || it.player.role == roleFilter }.sortedByDescending { it.overall }
+        val pages = maxOf(1, (list.size + 5) / 6)
+        listPage %= pages
+        list.drop(listPage * 6).take(6).forEachIndexed { i, p ->
+            val y = 38 + i * 19
+            btn(c, mid - 36, y, 224, "${p.player.role} ${p.shortName}  ${p.overall} OVR  AGE ${p.age}  ${money(s.asking(p))}", 17) {
+                showPlayer(p)
+            }
+            btn(c, mid + 114, y, 68, "SIGN", 17) { note = signNote(p) }
+        }
+        center(c, note, 155, CREAM)
+        btn(c, mid - 111, 168, 24, "<") { listPage = (listPage + pages - 1) % pages }
+        center(c, "${listPage + 1}/$pages", 174, x = mid - 82)
+        btn(c, mid - 53, 168, 24, ">") { listPage = (listPage + 1) % pages }
+        btn(c, mid + 74, 168, 140, if (s.faWave >= 2) "TO THE DRAFT >" else "NEXT WAVE >") {
+            s.nextWave()
+            if (s.stage == Stage.DRAFT) go(Page.DRAFT)
+            save()
+        }
+        btn(c, mid, 185, 80, "BACK", 13) { back() }
+    }
+
+    // ---- trades and the office ----
+
+    private fun openTrade(shop: Pro?) {
+        give.clear(); get.clear(); givePage = 0; getPage = 0
+        shop?.let { give.add(it) }
+        go(Page.TRADE)
+    }
+
+    private fun label(item: Any) = when (item) {
+        is Pro -> "${item.player.role} ${item.name.substringAfter(' ').take(9)} ${item.overall} ${Math.round(item.salary)}M"
+        is Pick -> "Y${item.year} R${item.round} PICK" + if (item.owner != item.original) " (${item.original})" else ""
+        else -> ""
+    }
+
+    private fun column(c: Canvas, cx: Int, items: List<Any>, chosen: MutableSet<Any>, at: Int, turn: (Int) -> Unit) {
+        val pages = maxOf(1, (items.size + 6) / 7)
+        val shown = at % pages
+        items.drop(shown * 7).take(7).forEachIndexed { i, item ->
+            val y = 36 + i * 16
+            if (item in chosen) renderer.fill(c, cx - 73, y - 1, 146, 16, FLAG_YELLOW)
+            btn(c, cx, y, 144, (if (item in chosen) "> " else "") + label(item), 14) {
+                if (inspect && item is Pro) showPlayer(item)
+                else if (!chosen.remove(item) && chosen.size < 5) chosen.add(item)
+                note = ""
+            }
+        }
+        btn(c, cx, 149, 90, "MORE ${shown + 1}/$pages", 13) { turn((shown + 1) % pages) }
+    }
+
+    private fun trade(c: Canvas) {
+        val s = season
+        val others = s.clubs.filter { it.abbr != s.team }
+        partner %= others.size
+        val them = others[partner]
+        // Anyone who has moved since he was picked drops out.
+        give.retainAll((s.men + s.tradablePicks(s.team)).toSet())
+        get.retainAll((them.men + s.tradablePicks(them.abbr)).toSet())
+        center(c, "CAP ${money(s.capRoom)}", 4, GREY, x = mid - 110)
+        center(c, "${them.abbr} ${s.record(them.abbr).text} OVR ${them.rating}", 4, GOLD)
+        btn(c, mid - 62, 12, 24, "<", 13) { partner = (partner + others.size - 1) % others.size; get.clear(); getPage = 0 }
+        btn(c, mid + 62, 12, 24, ">", 13) { partner = (partner + 1) % others.size; get.clear(); getPage = 0 }
+        btn(c, mid, 12, 90, if (inspect) "TAP: DETAILS" else "TAP: SELECT", 13) { inspect = !inspect }
+        center(c, "YOU SEND", 28, CREAM, x = mid - 75)
+        center(c, "THEY SEND", 28, CREAM, x = mid + 75)
+        column(c, mid - 75, s.tradablePicks(s.team) + s.men.sortedByDescending { it.overall }, give, givePage) { givePage = it }
+        column(c, mid + 75, s.tradablePicks(them.abbr) + them.men.sortedByDescending { it.overall }, get, getPage) { getPage = it }
+        center(c, note, 165, CREAM)
+        val offer = s.offerParts()
+        if (offer != null) btn(c, mid - 82, 174, 110, "${s.offer!!.club} OFFER: R${offer.second.round}", 14) {
+            note = "${s.offer!!.club}: ROUND ${offer.second.round} PICK FOR ${offer.first.shortName}."
+            twice("offer") { note = if (s.acceptOffer()) { save(); "DEAL DONE." } else "THE OFFER FELL THROUGH." }
+        }
+        btn(c, mid + 26, 174, 90, if (s.tradesOpen) "PROPOSE" else "DEADLINE PASSED", 14) {
+            val gm = give.filterIsInstance<Pro>(); val gp = give.filterIsInstance<Pick>()
+            val tm = get.filterIsInstance<Pro>(); val tp = get.filterIsInstance<Pick>()
+            val no = s.refusal(them.abbr, gm, gp, tm, tp)
+            if (no != null) note = no else {
+                s.trade(them.abbr, gm, gp, tm, tp)
+                give.clear(); get.clear(); draft = null
+                note = "DEAL DONE."
+                save()
+            }
+        }
+        btn(c, mid + 112, 174, 70, "BACK", 14) { back() }
+    }
+
+    private fun office(c: Canvas) {
+        val s = season
+        center(c, "${s.team} FRONT OFFICE", 4, GOLD, 2)
+        center(c, "BUDGET $${s.funds}M     OWNER CONFIDENCE ${s.confidence}%", 17)
+        center(c, if (s.year == 1) "GOAL THIS YEAR: EVALUATE THE ROSTER." else "GOAL THIS YEAR: WIN ${s.goal()} GAMES.", 26, GREY)
+        Facility.values().forEachIndexed { i, f ->
+            val y = 36 + i * 30
+            val level = s.levels[i]
+            text(c, "${f.label}  LEVEL $level/$MAX_LEVEL", mid - 148, y + 3, GOLD)
+            text(c, f.blurb, mid - 148, y + 13, GREY)
+            btn(c, mid + 100, y, 96, if (level >= MAX_LEVEL) "MAXED" else "UPGRADE $${s.upgradeCost(f)}M", 22) {
+                note = if (s.upgrade(f)) { save(); "UPGRADED." } else "THE BUDGET WON'T COVER IT."
+            }
+        }
+        fun coach(x: Coach?) = if (x == null) "VACANT" else "${x.name} ${"*".repeat(x.level)}"
+        btn(c, mid - 75, 128, 144, "OFF. COORD: ${coach(s.oc)}", 18) { hiringOffense = true; go(Page.STAFF) }
+        btn(c, mid + 75, 128, 144, "DEF. COORD: ${coach(s.dc)}", 18) { hiringOffense = false; go(Page.STAFF) }
+        center(c, note, 152, CREAM)
+        btn(c, mid - 96, 176, 90, "CAREER") { go(Page.HISTORY) }
+        btn(c, mid, 176, 90, "HOW IT WORKS") { go(Page.GUIDE) }
+        btn(c, mid + 96, 176, 90, "BACK") { back() }
+    }
+
+    private fun staff(c: Canvas) {
+        val s = season
+        center(c, if (hiringOffense) "OFFENSIVE COORDINATOR" else "DEFENSIVE COORDINATOR", 8, GOLD, 2)
+        center(c, "BUDGET $${s.funds}M", 24)
+        center(c, "MORE STARS: BETTER RESULTS AND FASTER GROWTH.", 34, GREY)
+        s.candidates(hiringOffense).forEachIndexed { i, x ->
+            btn(c, mid, 48 + i * 30, 220, "${x.name}  ${"*".repeat(x.level)}  -  HIRE FOR $${x.price}M", 24) {
+                note = if (s.hire(hiringOffense, x)) { save(); "WELCOME, ${x.name}." } else "THE BUDGET WON'T COVER HIM."
+            }
+        }
+        center(c, note, 150, CREAM)
+        btn(c, mid, 176, 90, "BACK") { back() }
+    }
+
+    private fun history(c: Canvas) {
+        val s = season
+        center(c, "YOUR CAREER", 6, GOLD, 2)
+        if (s.history.isEmpty()) center(c, "NOTHING WRITTEN YET.", 90, GREY)
+        s.history.takeLast(10).reversed().forEachIndexed { i, h ->
+            center(c, "YEAR ${h.year}  ${h.team}  ${h.record}  ${h.finish}  -  CHAMPS: ${h.champion}", 28 + i * 13,
+                if (h.finish == "CHAMPIONS") GOLD else CREAM)
+        }
+        btn(c, mid, 176, 90, "BACK") { back() }
+    }
+
+    private fun guide(c: Canvas) {
+        center(c, "HOW IT WORKS", 6, GOLD, 2)
+        listOf("PLAY YOUR GAMES OR SIM THEM. SEVEN PER CONFERENCE",
+            "REACH THE PLAYOFFS.",
+            "AFTER THE SEASON: RE-SIGN, THEN FREE AGENCY,",
+            "THEN THE DRAFT. UNSIGNED MEN WALK.",
+            "TRADES ARE OPEN UNTIL WEEK 9 AND IN THE OFFSEASON.",
+            "AGE CATCHES EVERYONE. ROOKIES GROW. RIVALS TOO.",
+            "WIN MORE THAN THE OWNER'S GOAL TO KEEP YOUR JOB.",
+            "WIN BIG AND OTHER CLUBS WILL CALL.",
+            "WINS, PLAYOFFS AND TITLES FILL YOUR BUDGET.",
+            "THE CAREER SAVES AFTER EVERY DECISION.",
+        ).forEachIndexed { i, line -> center(c, line, 30 + i * 13) }
+        btn(c, mid, 176, 90, "BACK") { back() }
     }
 
     // ---- draft ----
 
     private fun currentDraft(): Draft {
         val s = season
-        val d = draft
-        if (d != null && d.real == s.over) return d
-        return newDraft()
+        val real = s.stage == Stage.DRAFT
+        draft?.let { if (it.real == real) return it }
+        return s.makeDraft(real).also { draft = it; boardPage = 0; chosen = null }
     }
 
-    private fun newDraft() = Draft(season.team, season.sim, season.needs, season.over)
-        .also { draft = it; boardPage = 0; chosen = null }
+    private fun take(d: Draft, p: Prospect) {
+        d.pick(p)
+        if (d.real) { season.draftLog.add("P${p.id}"); save() }
+    }
 
     private fun draftPage(c: Canvas) {
         val d = currentDraft()
         if (!d.done) return draftBoard(c, d)
-        season.sign(d)
         center(c, if (d.real) "DRAFT COMPLETE" else "MOCK DRAFT COMPLETE", 10, GOLD, 2)
-        d.picks.filter { it.team == season.team }.forEachIndexed { i, pick ->
+        d.picks.filter { it.team == season.team }.take(8).forEachIndexed { i, pick ->
             val p = pick.prospect
             val ovr = if (d.real) "${p.player.overall}" else "~${p.seenOverall}"
-            center(c, "ROUND ${pick.round}: ${p.role.name}  $ovr OVR  CEILING ${p.seenPotential}" +
-                if (p.scouted) "" else "?", 40 + i * 16)
+            center(c, "ROUND ${pick.round}: ${p.role.name} ${season.prospectName(p.id)}  $ovr OVR  CEILING ${p.seenPotential}" +
+                if (p.scouted) "" else "?", 32 + i * 12)
         }
-        center(c, if (d.real) "YOUR ROOKIES ARE ON THE ROSTER." else "PRACTICE ONLY. NOBODY JOINS YOUR CLUB.", 112, GREY)
-        if (d.real) btn(c, mid, 130, 160, "START YEAR ${season.year + 1}", 24) {
-            season.nextSeason()
+        center(c, if (d.real) "" else "PRACTICE ONLY. NOBODY JOINS YOUR CLUB.", 130, GREY)
+        if (d.real) btn(c, mid, 144, 160, "START YEAR ${season.year + 1}", 24) {
+            season.finishDraft(d)
             draft = null
             scroll = null
             newsPage = 0
             go(Page.HUB)
-        } else btn(c, mid - 96, 176, 90, "NEW CLASS") { newDraft() }
+            save()
+        } else btn(c, mid - 96, 176, 90, "NEW CLASS") { draft = null }
         btn(c, mid, 176, 90, "RESULTS") { resultRound = 1; resultPage = 0; go(Page.RESULTS) }
         btn(c, mid + 96, 176, 90, "BACK") { back() }
     }
@@ -349,13 +715,12 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         center(c, "${if (d.real) "" else "MOCK "}ROUND ${d.round} PICK ${d.picks.size + 1}  -  NEEDS: " +
             "${d.needs.joinToString(" ") { it.name }}  -  SCOUTS: ${d.scoutsLeft}", 3, GOLD)
         btn(c, mid - 111, 11, 70, "POS: ${roleFilter?.name ?: "ALL"}", 15) {
-            val next = (roleFilter?.ordinal ?: -1) + 1
-            roleFilter = Role.values().getOrNull(next)
+            roleFilter = Role.values().getOrNull((roleFilter?.ordinal ?: -1) + 1)
             boardPage = 0
         }
         btn(c, mid - 37, 11, 70, "GRADE: $grade", 15) { gradeFilter = (gradeFilter + 1) % GRADES.size; boardPage = 0 }
         btn(c, mid + 37, 11, 70, "SORT: ${SORTS[sortBy]}", 15) { sortBy = (sortBy + 1) % SORTS.size; boardPage = 0 }
-        if (!d.real) btn(c, mid + 111, 11, 70, "NEW CLASS", 15) { newDraft() }
+        if (!d.real) btn(c, mid + 111, 11, 70, "NEW CLASS", 15) { draft = null }
 
         if (sorted.isEmpty()) center(c, "NOBODY MATCHES THOSE FILTERS", 90, GREY)
         sorted.drop(boardPage * 18).take(18).forEachIndexed { i, p ->
@@ -372,8 +737,12 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         btn(c, mid - 133, 177, 24, "<") { boardPage = (boardPage + pages - 1) % pages }
         center(c, "${boardPage + 1}/$pages", 183, CREAM, x = mid - 103)
         btn(c, mid - 73, 177, 24, ">") { boardPage = (boardPage + 1) % pages }
-        btn(c, mid - 12, 177, 86, "AUTO ROUND") {
-            d.autoPick()?.let { note = "STAFF TOOK ${it.role.name} #${it.id}" }
+        btn(c, mid - 12, 177, 86, "AUTO PICK") {
+            val before = d.board.toList()
+            d.autoPick()?.let {
+                note = "STAFF TOOK ${it.role.name} ${season.prospectName(it.id)}"
+                if (d.real && it in before) { season.draftLog.add("P${it.id}"); save() }
+            }
         }
         btn(c, mid + 64, 177, 62, "RESULTS") { resultRound = 1; resultPage = 0; go(Page.RESULTS) }
         btn(c, mid + 123, 177, 48, "BACK") { back() }
@@ -384,7 +753,7 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         val d = draft ?: return go(Page.DRAFT)
         val p = chosen?.takeIf { it in d.board } ?: return go(Page.DRAFT)
         val mystery = !p.scouted
-        center(c, "PROSPECT #${p.id}  -  ${p.role.name}", 4, GOLD, 2)
+        center(c, "${season.prospectName(p.id)}  -  ${p.role.name}", 4, GOLD, 2)
         center(c, "AGE ${p.age}   ${height(p.height)}   GRADE ${p.grade}${if (mystery) "?" else ""}", 17)
         fun row(label: String, i: Int, y: Int, key: Boolean) {
             val r = p.range(i)
@@ -398,9 +767,10 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
             if (mystery) CREAM else GREEN)
         center(c, note, 165, CREAM)
         btn(c, mid - 96, 176, 90, if (p.scouted) "SCOUTED" else "SCOUT (${d.scoutsLeft})", 18) {
-            if (!d.scout(p) && !p.scouted) note = "NO SCOUTS LEFT THIS DRAFT."
+            if (d.scout(p)) { if (d.real) { season.draftLog.add("S${p.id}"); save() } }
+            else if (!p.scouted) note = "NO SCOUTS LEFT THIS DRAFT."
         }
-        btn(c, mid, 176, 90, "DRAFT HIM", 18) { d.pick(p); chosen = null; go(Page.DRAFT) }
+        btn(c, mid, 176, 90, "DRAFT HIM", 18) { take(d, p); chosen = null; go(Page.DRAFT) }
         btn(c, mid + 96, 176, 90, "BACK", 18) { back() }
     }
 
@@ -433,14 +803,14 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         val all = season.news
         val pages = maxOf(1, (all.size + 3) / 4)
         newsPage = newsPage.coerceIn(0, pages - 1)
-        center(c, "${season.team} HEADLINES", 4, GOLD, 2)
+        center(c, "HEADLINES", 4, GOLD, 2)
         if (all.isEmpty()) center(c, "A QUIET WEEK. SO FAR.", 90, GREY)
         all.drop(newsPage * 4).take(4).forEachIndexed { i, h ->
             val y = 18 + i * 39
             val left = mid - 148
             renderer.panel(c, left, y, 296, 36, OUTLINE)
             renderer.fill(c, left + 2, y + 2, 4, 32, tint(h.kind))
-            val at = if (h.week == 0) "OFFSEASON" else "WEEK ${h.week}"
+            val at = if (h.week == 0) "OFFSEASON" else season.weekName(h.week - 1)
             text(c, "${h.kind.label}  -  YEAR ${h.year} $at", left + 11, y + 4, tint(h.kind))
             text(c, h.title, left + 11, y + 15, if (h.ours) GOLD else CREAM)
             text(c, h.body, left + 11, y + 26, GREY)
@@ -453,30 +823,5 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
     private companion object {
         val SORTS = listOf("OVR", "POT", "AGE", "HGT", "POS")
         val GRADES = listOf("ALL", "A", "B", "C", "D")
-        val STUBS = listOf(
-            "CONTRACTS" to listOf("#12 QB WANTS A NEW DEAL.", "ASKING: 4 YEARS, BIG MONEY.", "CAP ROOM: TBD"),
-            "UPGRADES" to listOf("TRAINING ROOM - LEVEL 1", "UPGRADE COST: TBD", "FEWER AND SHORTER INJURIES."),
-            "FUNDING" to listOf("TICKETS, SHIRTS AND TV MONEY.", "OWNER'S BUDGET: TBD"),
-            "FANS" to listOf("MOOD: HOPEFUL", "THEY WANT A WINNING STREAK."),
-            "NEWS AND DRAMA" to listOf("A RECEIVER POSTED AT 3 AM.", "BACK HIM OR BENCH HIM?"),
-            "STAFF" to listOf("OFFENSIVE COORDINATOR: VACANT", "DEFENSIVE COORDINATOR: VACANT"),
-            "FREE AGENTS" to listOf("THE MARKET OPENS IN THE OFFSEASON.", "SCOUTING LIST: TBD"),
-            "OWNER" to listOf("GOAL: MAKE THE PLAYOFFS.", "JOB SECURITY: FINE, FOR NOW."),
-        )
-        val TODO = listOf(
-            "- SAVE AND LOAD A SEASON",
-            "- REAL NFL SCHEDULE AND STANDINGS",
-            "- PLAY SEASON GAMES WITH YOUR ROSTER",
-            "- SIM OTHER GAMES FROM TEAM RATINGS",
-            "- PLAYOFFS AND CHAMPIONSHIP",
-            "- SALARY CAP AND CONTRACT TALKS",
-            "- YOUR OWN TRADES AND FREE AGENT PICKS",
-            "- DRAFT ORDER BY RECORD AND PICK TRADES",
-            "- FUNDING, TICKETS AND FACILITY UPGRADES",
-            "- FAN AND OWNER OPINION, JOB SECURITY",
-            "- COORDINATORS AND STAFF",
-            "- TUNE EVERY SIM DIFFICULTY LEVEL",
-            "- SHORT TUTORIAL FOR NEW COACHES",
-        )
     }
 }

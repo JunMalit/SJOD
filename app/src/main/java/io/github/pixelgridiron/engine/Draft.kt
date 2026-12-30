@@ -99,13 +99,15 @@ class DraftPick(val round: Int, val number: Int, val team: String, val prospect:
 
 /** A four round draft. [real] drafts add rookies to your club; the others are practice. */
 class Draft(private val team: String, sim: SimDifficulty, val needs: List<Role>, val real: Boolean = false,
-            private val rng: Random = Random.Default) {
-    val order = League.teams.map { it.abbr }.shuffled(rng)
+            private val rng: Random = Random.Default,
+            /** Who owns each pick, first to last. */
+            val order: List<String> = League.teams.map { it.abbr }.shuffled(rng).let { r -> List(r.size * ROUNDS) { r[it % r.size] } },
+            extraScouts: Int = 0) {
     val board: MutableList<Prospect>
     val picks = mutableListOf<DraftPick>()
-    val done get() = picks.size >= order.size * ROUNDS
-    val round get() = (picks.size / order.size + 1).coerceAtMost(ROUNDS)
-    var scoutsLeft = 8 + (sim.help * 4f).toInt()
+    val done get() = picks.size >= order.size
+    val round get() = (picks.size / CLUBS + 1).coerceAtMost(ROUNDS)
+    var scoutsLeft = 8 + (sim.help * 4f).toInt() + extraScouts
         private set
     /** The rookies have joined the club. */
     var signed = false
@@ -113,7 +115,7 @@ class Draft(private val team: String, sim: SimDifficulty, val needs: List<Role>,
     init {
         val roles = listOf(Role.QB, Role.RB, Role.WR, Role.WR, Role.TE, Role.OL, Role.OL, Role.OL,
             Role.DL, Role.DL, Role.LB, Role.CB, Role.CB, Role.S)
-        board = MutableList(order.size * ROUNDS + 24) { i ->
+        board = MutableList(order.size + 24) { i ->
             // Easier settings stock the positions you need; harder ones leave them thin.
             val wanted = rng.nextFloat() < sim.help * 0.35f
             val role = if (wanted && needs.isNotEmpty()) needs[rng.nextInt(needs.size)] else roles[rng.nextInt(roles.size)]
@@ -133,11 +135,11 @@ class Draft(private val team: String, sim: SimDifficulty, val needs: List<Role>,
 
     private fun take(p: Prospect) {
         board.remove(p)
-        picks.add(DraftPick(round, picks.size + 1, order[picks.size % order.size], p))
+        picks.add(DraftPick(round, picks.size + 1, order[picks.size], p))
     }
 
     private fun cpuPicks() {
-        while (!done && order[picks.size % order.size] != team) take(board[rng.nextInt(4)])
+        while (!done && order[picks.size] != team) take(board[rng.nextInt(4)])
     }
 
     fun pick(p: Prospect) {
@@ -158,5 +160,5 @@ class Draft(private val team: String, sim: SimDifficulty, val needs: List<Role>,
         return best
     }
 
-    companion object { const val ROUNDS = 4 }
+    companion object { const val ROUNDS = 4; const val CLUBS = 32 }
 }

@@ -3,13 +3,15 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.21: season mode and the radio booth
+## Version 0.23: the full season mode
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu sliders set how often flags fly (Low, Realistic, High) and how rough injuries are (Cupcake to Dangerous).
 
-Season mode (not saved yet): sim weeks, read the headlines, watch players grow, then run the draft with scouting,
-player cards and auto picks. Healthy players earn XP; starters and big performances earn more.
+Season mode is a saved career. All 32 rosters are random at the start and change only by what happens.
+You are hired with one game left in a lost season. Play or sim your games, reach the playoffs, re-sign or
+release, shop in free agency, trade players and picks, draft, upgrade the building, hire coordinators,
+and keep the owner happy or move to a better offer.
 
 Two text announcers, MAC and DOC, call exhibition games. Settings (main menu or pause) turns them off,
 moves the captions to the top or bottom and sizes them.
@@ -41,7 +43,6 @@ moves the captions to the top or bottom and sizes them.
 - Stamina: runners fade on long runs; linemen fade first.
 - Composure: steadies a quarterback's aim against pressure, big moments and a loud stadium.
 - Ice and fire: repeated failures ice a player, repeated big plays set him on fire, for the rest of the game.
-  Season mode (not built yet) will carry ice or fire across games for players who play very poorly or very well.
 
 ## Build
     ./gradlew testDebugUnitTest assembleDebug
@@ -55,7 +56,10 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/Blocking.kt` - line battles and downfield blocks
 - `engine/BallPlay.kt` - catches, coverage, pass breakups, interceptions
 - `engine/Playbook.kt` - screens, jet, pitches, block-after-route calls and run holes
-- `engine/Season.kt`, `ui/SeasonScreens.kt` - season mode, player growth and screens
+- `engine/Season.kt`, `ui/SeasonScreens.kt` - the league, schedule, weekly play and screens
+- `engine/NewGame.kt`, `engine/Offseason.kt` - a new career; contracts, free agency and aging
+- `engine/Trades.kt`, `engine/FrontOffice.kt` - deals, upgrades, staff, calls and awards
+- `engine/SaveGame.kt`, `engine/MatchDay.kt` - the save file; season rosters on the field
 - `engine/Draft.kt` - rookies, scouting and the draft
 - `engine/Headlines.kt` - news cards from around the league
 - `engine/Schemes.kt` - offensive formations, run concepts and defensive coverages

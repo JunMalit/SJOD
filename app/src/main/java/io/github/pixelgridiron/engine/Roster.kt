@@ -85,90 +85,20 @@ class Injury(val slot: Int, val number: Int, val role: Role, val estimate: Strin
  * Both sides of the ball that take the field: your offense and the CPU defense.
  * A slot is a place in the starting 22, in the order [PlaySim] lines them up.
  */
-class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
-    val starters: List<Player>
+class Rosters private constructor(val home: String, val away: String,
+                                  built: Pair<List<Player>, Map<Role, List<Player>>>) {
+    constructor(seed: Long, home: String = "KC", away: String = "SF") : this(home, away, build(seed, home, away))
+    /** A game between two season rosters: 22 starters and a backup for every position. */
+    constructor(home: String, away: String, starters: List<Player>, reserves: List<Player>) :
+        this(home, away, starters to reserves.groupBy { it.role })
+
+    val starters: List<Player> = built.first
     private val bench = HashMap<Role, List<Player>>()
     /** Everyone behind the starters. */
     val reserves: List<Player> get() = Role.values().flatMap { bench[it].orEmpty() }
-
-    init {
-        val offense = unit(seed, League.team(home), true)
-        val defense = unit(seed, League.team(away), false)
-        starters = offense.first + defense.first
-        bench.putAll(offense.second)
-        bench.putAll(defense.second)
-    }
-
-    /** One side of the ball for one club. The same seed always builds the same men. */
-    private fun unit(seed: Long, sheet: TeamSheet, offense: Boolean): Pair<List<Player>, Map<Role, List<Player>>> {
-        val rng = Random(seed * 31 + sheet.abbr.hashCode() * 2L + if (offense) 0 else 1)
-        val roles = if (offense) SLOTS.subList(0, 11) else SLOTS.subList(11, 22)
-        val numbers = if (offense) sheet.offense else sheet.defense
-        // Some clubs are just better than others this time around.
-        val club = rng.nextInt(9) - 4
-        val seen = HashMap<Role, Int>()
-        val quality = IntArray(11) { i ->
-            val rank = seen.getOrDefault(roles[i], 0)
-            seen[roles[i]] = rank + 1
-            val base = when (roles[i]) {
-                Role.QB -> 80
-                Role.RB -> 80
-                Role.WR -> 85 - rank * 6
-                Role.CB -> 82 - rank * 5
-                Role.TE, Role.S -> 78
-                Role.DL -> 79
-                Role.OL, Role.LB -> 77
-            }
-            base + club + rng.nextInt(7) + rng.nextInt(7) - 6
-        }
-        // Depth chart order holds: the number one is never worse than the number two.
-        for (role in listOf(Role.WR, Role.CB)) {
-            val at = roles.indices.filter { roles[it] == role }
-            at.map { quality[it] }.sortedDescending().forEachIndexed { n, q -> quality[at[n]] = q }
-        }
-        // One or two X factors and a few stars. Linemen on offense don't get the spotlight.
-        val ranked = (0..10).filter { roles[it] != Role.OL }.sortedByDescending { quality[it] }
-        val xCount = 1 + rng.nextInt(2)
-        val tiers = Array(11) { Tier.NORMAL }
-        ranked.take(xCount).forEach { tiers[it] = Tier.XFACTOR }
-        ranked.drop(xCount).take(3).forEach { tiers[it] = Tier.STAR }
-
-        fun make(role: Role, number: Int, depth: Int, like: Player?, q: Int = 70, tier: Tier = Tier.NORMAL): Player {
-            // A backup is the starter minus something: sometimes barely, sometimes comically.
-            val drop = when {
-                like == null -> 0
-                rng.nextFloat() < 0.15f -> 2
-                role == Role.QB -> 8 + rng.nextInt(20)
-                rng.nextFloat() < 0.1f -> 18 + rng.nextInt(10)
-                else -> 4 + rng.nextInt(10)
-            }
-            val target = when (tier) {
-                Tier.XFACTOR -> (q + 9).coerceIn(92, 97)
-                Tier.STAR -> (q + 3).coerceIn(85, 88)
-                Tier.NORMAL -> q.coerceIn(58, 81)
-            }
-            fun r(base: Int?) = if (base != null) (base - drop - rng.nextInt(3)).coerceIn(50, 99)
-                else (target + rng.nextInt(5) - 2).coerceIn(50, 99)
-            val height = like?.let { it.height + rng.nextInt(3) - 1 } ?: heights(role).random(rng)
-            val p = Player(number, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
-                r(like?.hnd), r(like?.tec), r(like?.tak), depth, height,
-                rng.nextInt(Player.SKIN_TONES), rng.nextInt(Player.CLEAT_COLORS))
-            if (p.tier != Tier.NORMAL) p.ability = like?.ability ?: Ability.pool(role).randomOrNull(rng)
-            if (p.tier == Tier.XFACTOR) p.zone = Zone.pool(role).randomOrNull(rng)
-            return p
-        }
-        val starters = roles.mapIndexed { i, role -> make(role, numbers[i], 0, null, quality[i], tiers[i]) }
-        val spare = if (offense) sheet.offenseBench else sheet.defenseBench
-        val spareRoles = if (offense) listOf(Role.QB, Role.RB, Role.WR, Role.WR, Role.TE, Role.OL, Role.OL)
-            else listOf(Role.DL, Role.DL, Role.LB, Role.CB, Role.CB, Role.S)
-        val count = HashMap<Role, Int>()
-        val backups = spareRoles.mapIndexed { i, role ->
-            val depth = count.getOrDefault(role, 0) + 1
-            count[role] = depth
-            make(role, spare[i], depth, starters[roles.indexOf(role)])
-        }
-        return starters to backups.groupBy { it.role }
-    }
+    init { bench.putAll(built.second) }
+    /** Slots whose starter was ruled out and never came back. */
+    val ruledOut: List<Int> get() = SLOTS.indices.filter { status[it] == Health.OUT && returnAt[it] == NEVER }
 
     private val status = Array(SLOTS.size) { Health.FINE }
     /** Game clock time, in seconds played, when each hurt man can return. */
@@ -295,6 +225,84 @@ class Rosters(seed: Long, val home: String = "KC", val away: String = "SF") {
     companion object {
         private const val NEVER = Float.MAX_VALUE
         private const val STREAK = 3
+
+        private fun build(seed: Long, home: String, away: String): Pair<List<Player>, Map<Role, List<Player>>> {
+            val offense = unit(seed, League.team(home), true)
+            val defense = unit(seed, League.team(away), false)
+            return (offense.first + defense.first) to (offense.second + defense.second)
+        }
+
+        /** One side of the ball for one club. The same seed always builds the same men. */
+        private fun unit(seed: Long, sheet: TeamSheet, offense: Boolean): Pair<List<Player>, Map<Role, List<Player>>> {
+            val rng = Random(seed * 31 + sheet.abbr.hashCode() * 2L + if (offense) 0 else 1)
+            val roles = if (offense) SLOTS.subList(0, 11) else SLOTS.subList(11, 22)
+            val numbers = if (offense) sheet.offense else sheet.defense
+            // Some clubs are just better than others this time around.
+            val club = rng.nextInt(9) - 4
+            val seen = HashMap<Role, Int>()
+            val quality = IntArray(11) { i ->
+                val rank = seen.getOrDefault(roles[i], 0)
+                seen[roles[i]] = rank + 1
+                val base = when (roles[i]) {
+                    Role.QB -> 80
+                    Role.RB -> 80
+                    Role.WR -> 85 - rank * 6
+                    Role.CB -> 82 - rank * 5
+                    Role.TE, Role.S -> 78
+                    Role.DL -> 79
+                    Role.OL, Role.LB -> 77
+                }
+                base + club + rng.nextInt(7) + rng.nextInt(7) - 6
+            }
+            // Depth chart order holds: the number one is never worse than the number two.
+            for (role in listOf(Role.WR, Role.CB)) {
+                val at = roles.indices.filter { roles[it] == role }
+                at.map { quality[it] }.sortedDescending().forEachIndexed { n, q -> quality[at[n]] = q }
+            }
+            // One or two X factors and a few stars. Linemen on offense don't get the spotlight.
+            val ranked = (0..10).filter { roles[it] != Role.OL }.sortedByDescending { quality[it] }
+            val xCount = 1 + rng.nextInt(2)
+            val tiers = Array(11) { Tier.NORMAL }
+            ranked.take(xCount).forEach { tiers[it] = Tier.XFACTOR }
+            ranked.drop(xCount).take(3).forEach { tiers[it] = Tier.STAR }
+
+            fun make(role: Role, number: Int, depth: Int, like: Player?, q: Int = 70, tier: Tier = Tier.NORMAL): Player {
+                // A backup is the starter minus something: sometimes barely, sometimes comically.
+                val drop = when {
+                    like == null -> 0
+                    rng.nextFloat() < 0.15f -> 2
+                    role == Role.QB -> 8 + rng.nextInt(20)
+                    rng.nextFloat() < 0.1f -> 18 + rng.nextInt(10)
+                    else -> 4 + rng.nextInt(10)
+                }
+                val target = when (tier) {
+                    Tier.XFACTOR -> (q + 9).coerceIn(92, 97)
+                    Tier.STAR -> (q + 3).coerceIn(85, 88)
+                    Tier.NORMAL -> q.coerceIn(58, 81)
+                }
+                fun r(base: Int?) = if (base != null) (base - drop - rng.nextInt(3)).coerceIn(50, 99)
+                    else (target + rng.nextInt(5) - 2).coerceIn(50, 99)
+                val height = like?.let { it.height + rng.nextInt(3) - 1 } ?: heights(role).random(rng)
+                val p = Player(number, role, r(like?.spd), r(like?.str), r(like?.agi), r(like?.awr),
+                    r(like?.hnd), r(like?.tec), r(like?.tak), depth, height,
+                    rng.nextInt(Player.SKIN_TONES), rng.nextInt(Player.CLEAT_COLORS))
+                if (p.tier != Tier.NORMAL) p.ability = like?.ability ?: Ability.pool(role).randomOrNull(rng)
+                if (p.tier == Tier.XFACTOR) p.zone = Zone.pool(role).randomOrNull(rng)
+                return p
+            }
+            val starters = roles.mapIndexed { i, role -> make(role, numbers[i], 0, null, quality[i], tiers[i]) }
+            val spare = if (offense) sheet.offenseBench else sheet.defenseBench
+            val spareRoles = if (offense) listOf(Role.QB, Role.RB, Role.WR, Role.WR, Role.TE, Role.OL, Role.OL)
+                else listOf(Role.DL, Role.DL, Role.LB, Role.CB, Role.CB, Role.S)
+            val count = HashMap<Role, Int>()
+            val backups = spareRoles.mapIndexed { i, role ->
+                val depth = count.getOrDefault(role, 0) + 1
+                count[role] = depth
+                make(role, spare[i], depth, starters[roles.indexOf(role)])
+            }
+            return starters to backups.groupBy { it.role }
+        }
+
         private fun heights(role: Role) = when (role) {
             Role.QB -> 72..77
             Role.RB -> 68..73
