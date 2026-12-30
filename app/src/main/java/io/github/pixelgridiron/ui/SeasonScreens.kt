@@ -5,6 +5,8 @@ import io.github.pixelgridiron.engine.Difficulty
 import io.github.pixelgridiron.engine.Draft
 import io.github.pixelgridiron.engine.League
 import io.github.pixelgridiron.engine.Player
+import io.github.pixelgridiron.engine.Prospect
+import io.github.pixelgridiron.engine.Role
 import io.github.pixelgridiron.engine.Season
 import io.github.pixelgridiron.engine.SeasonGame
 import io.github.pixelgridiron.engine.SimDifficulty
@@ -33,6 +35,10 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
     private var resultRound = 1
     private var resultPage = 0
     private var boardPage = 0
+    private var sortBy = 0
+    private var roleFilter: Role? = null
+    private var gradeFilter = 0
+    private var chosen: Prospect? = null
     private var todoPage = 0
 
     private val w get() = renderer.width
@@ -247,7 +253,7 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
         btn(c, mid, 176, 80, "BACK") { back() }
     }
 
-    private fun newDraft() = Draft(season.team, season.sim, season.needs).also { draft = it; boardPage = 0 }
+    private fun newDraft() = Draft(season.team, season.sim, season.needs).also { draft = it; boardPage = 0; chosen = null }
 
     private fun draftPage(c: Canvas) {
         val d = draft ?: newDraft()
@@ -257,21 +263,55 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
                 val p = pick.prospect
                 center(c, "ROUND ${pick.round}: ${p.role.name}  ${p.overall} OVR  POTENTIAL ${p.grade}", 40 + i * 16)
             }
-        } else {
-            center(c, "ROUND ${d.round} - PICK ${d.picks.size + 1} - YOUR TURN", 5, GOLD)
-            center(c, "NEEDS: ${d.needs.joinToString(" ") { it.name }}", 15, GREY)
-            d.board.drop(boardPage * 6).take(6).forEachIndexed { i, p ->
-                val y = 26 + i * 21
-                btn(c, mid, y, 260, "${p.role.name}   ${p.overall} OVR   POT ${p.grade}   AGE ${p.age}   ${p.height / 12}'${p.height % 12}", 19) {
-                    d.pick(p)
-                    boardPage = 0
-                }
-            }
-            btn(c, mid - 108, 156, 70, "MORE") { boardPage = (boardPage + 1) % 5 }
+            btn(c, mid - 96, 176, 90, "NEW CLASS") { newDraft() }
+            btn(c, mid, 176, 90, "RESULTS") { resultRound = 1; resultPage = 0; go(Page.RESULTS) }
+            btn(c, mid + 96, 176, 90, "BACK") { back() }
+        } else draftBoard(c, d)
+    }
+
+    private fun draftBoard(c: Canvas, d: Draft) {
+        val grade = GRADES[gradeFilter]
+        val shown = d.board.filter { (roleFilter == null || it.role == roleFilter) && (grade == "ALL" || it.grade == grade) }
+        val sorted = when (sortBy) {
+            0 -> shown.sortedByDescending { it.overall }
+            1 -> shown.sortedByDescending { it.potential }
+            2 -> shown.sortedWith(compareBy<Prospect> { it.age }.thenByDescending { it.overall })
+            3 -> shown.sortedWith(compareByDescending<Prospect> { it.height }.thenByDescending { it.overall })
+            else -> shown.sortedWith(compareBy<Prospect> { it.role }.thenByDescending { it.overall })
         }
-        btn(c, mid - 96, 176, 90, "NEW CLASS") { newDraft() }
-        btn(c, mid, 176, 90, "RESULTS") { resultRound = 1; resultPage = 0; go(Page.RESULTS) }
-        btn(c, mid + 96, 176, 90, "BACK") { back() }
+        val pages = maxOf(1, (sorted.size + 17) / 18)
+        boardPage = boardPage.coerceIn(0, pages - 1)
+        center(c, "ROUND ${d.round} PICK ${d.picks.size + 1}  -  NEEDS: ${d.needs.joinToString(" ") { it.name }}", 3, GOLD)
+        btn(c, mid - 111, 11, 70, "POS: ${roleFilter?.name ?: "ALL"}", 15) {
+            val next = (roleFilter?.ordinal ?: -1) + 1
+            roleFilter = Role.values().getOrNull(next)
+            boardPage = 0
+        }
+        btn(c, mid - 37, 11, 70, "GRADE: $grade", 15) { gradeFilter = (gradeFilter + 1) % GRADES.size; boardPage = 0 }
+        btn(c, mid + 37, 11, 70, "SORT: ${SORTS[sortBy]}", 15) { sortBy = (sortBy + 1) % SORTS.size; boardPage = 0 }
+        btn(c, mid + 111, 11, 70, "NEW CLASS", 15) { newDraft() }
+
+        if (sorted.isEmpty()) center(c, "NOBODY MATCHES THOSE FILTERS", 90, GREY)
+        sorted.drop(boardPage * 18).take(18).forEachIndexed { i, p ->
+            val x = mid - 120 + i % 6 * 48
+            val y = 29 + i / 6 * 47
+            if (p === chosen) renderer.fill(c, x - 24, y - 1, 48, 48, FLAG_YELLOW)
+            btn(c, x, y, 46, "", 46) { chosen = p }
+            center(c, p.role.name, y + 3, if (p.role in d.needs) GREEN else CREAM, x = x)
+            center(c, "${p.overall}", y + 11, GOLD, 3, x)
+            center(c, "POT ${p.grade}", y + 30, CREAM, x = x)
+            center(c, "${p.age}  ${p.height / 12}'${p.height % 12}", y + 38, GREY, x = x)
+        }
+
+        btn(c, mid - 133, 177, 24, "<") { boardPage = (boardPage + pages - 1) % pages }
+        center(c, "${boardPage + 1}/$pages", 183, CREAM, x = mid - 103)
+        btn(c, mid - 73, 177, 24, ">") { boardPage = (boardPage + 1) % pages }
+        val pick = chosen?.takeIf { it in d.board }
+        btn(c, mid - 14, 177, 82, if (pick == null) "TAP A CARD" else "DRAFT ${pick.role.name} ${pick.overall}") {
+            if (pick != null) { d.pick(pick); chosen = null }
+        }
+        btn(c, mid + 64, 177, 66, "RESULTS") { resultRound = 1; resultPage = 0; go(Page.RESULTS) }
+        btn(c, mid + 124, 177, 46, "BACK") { back() }
     }
 
     private fun results(c: Canvas) {
@@ -291,6 +331,8 @@ class SeasonScreens(private val renderer: Renderer, private val button: AddButto
     }
 
     private companion object {
+        val SORTS = listOf("OVR", "POT", "AGE", "HGT", "POS")
+        val GRADES = listOf("ALL", "A", "B", "C", "D")
         val STUBS = listOf(
             "CONTRACTS" to listOf("#12 QB WANTS A NEW DEAL.", "ASKING: 4 YEARS, BIG MONEY.", "CAP ROOM: TBD"),
             "UPGRADES" to listOf("TRAINING ROOM - LEVEL 1", "UPGRADE COST: TBD", "FEWER AND SHORTER INJURIES."),

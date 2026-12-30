@@ -420,12 +420,13 @@ class Renderer {
             // Green is the run, gold a pass route, white a blocking assignment.
             path(world, sim.runningBack, sim.runPath, camera, GREEN)
             if (sim.jetPath.isNotEmpty()) {
-                path(world, sim.jetMan, sim.jetPath, camera, GREEN)
+                path(world, sim.jetMan, sim.jetPath, camera, RED)
                 ring(world, sx(sim.jetMan.x, camera), screenY(sim.jetMan.y), GREEN)
             }
             for (r in sim.receivers) {
                 if (sim.jetPath.isNotEmpty() && r === sim.jetMan) continue
-                path(world, r, r.route, camera, if (r.blocksAfterRoute) CREAM else GOLD, r.blocksAfterRoute)
+                val color = if (r === sim.primary) RED else if (r.blocksAfterRoute) CREAM else GOLD
+                path(world, r, r.route, camera, color, r.blocksAfterRoute)
             }
             for (a in sim.actors) a.slip?.let { path(world, a, listOf(it), camera, CREAM) }
         }

@@ -3,7 +3,7 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.18: exhibition matches with all 32 cities
+## Version 0.19: exhibition matches with all 32 cities
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
 turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).

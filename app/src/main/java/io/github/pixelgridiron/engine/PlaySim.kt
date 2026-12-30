@@ -163,6 +163,9 @@ class PlaySim(
     /** The run this play carries. */
     val run: RunConcept get() = call.run ?: set.run
     internal var runSide = 1f
+    /** The first read; his line is drawn red. */
+    lateinit var primary: Actor
+        internal set
     /** Waypoints of the designed run, drawn before the snap and followed after it. */
     var runPath: List<Pair<Float, Float>> = emptyList()
         internal set
@@ -565,7 +568,7 @@ class PlaySim(
         ball.launch(
             tx + (rng.nextFloat() - 0.5f) * spread * 2,
             ty + (rng.nextFloat() - 0.5f) * spread * 2,
-            flightTime(dist) / (if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f) /
+            flightTime(dist) * PASS_ZIP / (if (bullet && qb.has(Ability.GUNSLINGER)) 1.2f else 1f) /
                 (if (qb.has(Ability.CANNON)) 1.08f else 1f),
             flightPeak(dist),
         )
@@ -711,6 +714,10 @@ class PlaySim(
             }
             following = if (jet) jetPath else runPath
             pathStep = 0
+            val aim = following.first()
+            val d = man.distanceTo(aim.first, aim.second).coerceAtLeast(0.1f)
+            man.vx = (aim.first - man.x) / d * man.speed
+            man.vy = (aim.second - man.y) / d * man.speed
             giveBall(man)
         }
     }
@@ -731,6 +738,8 @@ class PlaySim(
         var sideways = 0f
         // Carrying the ball costs a step, except for a passer who has taken off.
         var forward = c.speed * if (c === qb) 1f else 0.9f
+        // A back hits it harder behind the line.
+        if (isRunPlay && c !== qb && c.x < los) forward = c.speed * BACKFIELD_BURST
         val hole = lane
         if (hole != null && !juked && c.x < los + 1.5f) {
             sideways = ((hole - c.y) * 3f).coerceIn(-c.speed, c.speed)
@@ -950,6 +959,9 @@ class PlaySim(
         const val ANNOUNCE_AT = 1.8f
         /** Speed of the whole field: 10 yards at a sprint takes about two and a half seconds. */
         const val PACE = 0.68f
+        const val BACKFIELD_BURST = 1.18f
+        /** Share of the old hang time, so throws keep their zip on the slower field. */
+        const val PASS_ZIP = 0.68f
         const val LATERAL_SECONDS = 0.25f
     }
 

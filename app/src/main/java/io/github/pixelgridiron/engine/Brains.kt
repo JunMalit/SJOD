@@ -287,8 +287,8 @@ private fun PlaySim.pursue(d: Actor, c: Actor, dt: Float) {
     // A screen takes the second level by surprise.
     val screen = call == PlayCall.BUBBLE || call == PlayCall.TUNNEL || call == PlayCall.RB_SCREEN || call == PlayCall.TE_SCREEN
     val wait = d.reaction / skill + if (!isRunPlay) (if (screen) 0.55f else 0f) else when (d.role) {
-        Role.LB -> (if (gapOpen) 0.5f else 0.3f) + if (run.gap >= 10f) 0.35f else 0f
-        Role.CB, Role.S -> if (run.gap >= 10f) 0.85f else 0.55f
+        Role.LB -> (if (gapOpen) 0.3f else 0.15f) + if (run.gap >= 10f) 0.05f else 0f
+        Role.CB, Role.S -> if (run.gap >= 10f) 0.4f else 0.35f
         else -> 0f
     }
     if (runReadAt >= 0f && elapsed - runReadAt < wait && d.role != Role.DL) {

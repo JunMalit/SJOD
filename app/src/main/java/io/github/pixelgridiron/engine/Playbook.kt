@@ -94,6 +94,20 @@ internal fun PlaySim.dressPlay(forced: PlayCall? = null) {
         alignDefense()
     } else jetPath = emptyList()
 
+    primary = when (call) {
+        PlayCall.BUBBLE -> slot
+        PlayCall.TUNNEL -> wr1
+        PlayCall.RB_SCREEN -> rb
+        PlayCall.TE_SCREEN -> te
+        PlayCall.JET -> jetMan
+        else -> {
+            // Better hands get the call more often.
+            val open = listOf(wr1, wr2, slot, te).filter { !it.blocksAfterRoute }
+            var roll = rng.nextFloat() * open.map { it.hands + 0.3f }.sum()
+            open.firstOrNull { roll -= it.hands + 0.3f; roll < 0f } ?: open.last()
+        }
+    }
+
     // The run is settled now, so the line on screen is the path he will take.
     val run = run
     val hole = run.gap
@@ -106,7 +120,7 @@ internal fun PlaySim.dressPlay(forced: PlayCall? = null) {
     val y = clampY(mid + runSide * hole)
     val far = los + 9f
     runPath = when {
-        run.pitch -> listOf((rb.x + 1.2f) to clampY(mid + runSide * 9f), (los - 1f) to y, far to clampY(y + runSide))
+        run.pitch -> listOf((rb.x + 1.5f) to clampY(mid + runSide * 8f), (los + 0.5f) to y, far to clampY(y + runSide))
         run == RunConcept.COUNTER -> listOf((los - 2.5f) to (mid - runSide * 4f), (los - 0.5f) to y, far to y)
         hole >= 10f -> listOf((los - 2.5f) to (mid + runSide * hole * 0.65f), los to y, far to y)
         else -> listOf((los - 1f) to y, far to y)
@@ -168,7 +182,7 @@ internal fun PlaySim.openHole() {
     }
     // Linebackers are caught a step flat, and a spare man climbs to the nearest one.
     for (lb in actors.filter { !it.offense && it.role == Role.LB && hypot(it.x - los - 4f, it.y - hy) < 8f }) {
-        lb.stun = if (run.gap >= 10f) 0.8f else 0.35f
+        lb.stun = if (run.gap >= 10f) 0.3f else 0.2f
         free.filter { it.role == Role.OL }.minByOrNull { it.distanceTo(lb) }?.let {
             free.remove(it)
             it.blockTarget = lb
