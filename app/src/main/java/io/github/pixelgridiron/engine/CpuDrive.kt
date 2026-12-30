@@ -9,7 +9,7 @@ data class DriveEvent(val text: String, val los: Float, val quarter: Int, val cl
  * Runs snaps through the same [Match] rules until the drive ends.
  */
 object CpuDrive {
-    fun play(match: Match): List<DriveEvent> {
+    fun play(match: Match, us: String = "HOME", them: String = "AWAY"): List<DriveEvent> {
         val events = mutableListOf<DriveEvent>()
         fun log(text: String) = events.add(
             DriveEvent(text, match.los, match.quarter, match.clock, match.playerScore, match.cpuScore))
@@ -56,7 +56,7 @@ object CpuDrive {
             }
             fun announce(result: PlayResult, flag: Flag) {
                 val ruling = match.rule(result, flag)
-                log("FLAG: ${flag.foul.label}, ${if (flag.byOffense) "BADGERS" else "COMETS"} #${flag.number}. " +
+                log("FLAG: ${flag.foul.label}, ${if (flag.byOffense) them else us} #${flag.number}. " +
                     if (ruling.accepted) "${ruling.yards} YDS" else "DECLINED")
             }
             if (foul != null && foul.preSnap) {

@@ -3,10 +3,16 @@
 An open source, 8-bit arcade football game for Android, written in plain Kotlin so people can learn from it.
 It is an independent project inspired by classic retro football games.
 
-## Version 0.19: exhibition matches with all 32 cities
+## Version 0.21: season mode and the radio booth
 You play your team's offense, moving right to left. The CPU's possessions are simulated play by play.
 Four quarters, halftime, downs, punts, field goals, extra points, two point tries, safeties,
-turnovers, penalties, injuries and overtime. The main menu slider sets how often flags fly (Low, Realistic, High).
+turnovers, penalties, injuries and overtime. The main menu sliders set how often flags fly (Low, Realistic, High) and how rough injuries are (Cupcake to Dangerous).
+
+Season mode (not saved yet): sim weeks, read the headlines, watch players grow, then run the draft with scouting,
+player cards and auto picks. Healthy players earn XP; starters and big performances earn more.
+
+Two text announcers, MAC and DOC, call exhibition games. Settings (main menu or pause) turns them off,
+moves the captions to the top or bottom and sizes them.
 
 ## Controls
 | Action | Input |
@@ -49,7 +55,9 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/Blocking.kt` - line battles and downfield blocks
 - `engine/BallPlay.kt` - catches, coverage, pass breakups, interceptions
 - `engine/Playbook.kt` - screens, jet, pitches, block-after-route calls and run holes
-- `engine/Season.kt`, `ui/SeasonScreens.kt` - season mode placeholders
+- `engine/Season.kt`, `ui/SeasonScreens.kt` - season mode, player growth and screens
+- `engine/Draft.kt` - rookies, scouting and the draft
+- `engine/Headlines.kt` - news cards from around the league
 - `engine/Schemes.kt` - offensive formations, run concepts and defensive coverages
 - `engine/League.kt` - the 32 clubs, their numbers and ratings
 - `engine/Actor.kt`, `engine/Ball.kt` - momentum and ball physics
@@ -60,6 +68,7 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Needs JDK 17 
 - `engine/Injury.kt` - who gets hurt and when
 - `engine/CpuDrive.kt` - simulated CPU possessions
 - `engine/Kick.kt` - kick meters
+- `engine/Announcer.kt` - the radio booth and its line pools
 - `ui/GameView.kt` - game loop, screens, touch
 - `ui/Renderer.kt` - field, players, scoreboard
 - `ui/Sprites.kt` - sprites as editable text, plus team colors

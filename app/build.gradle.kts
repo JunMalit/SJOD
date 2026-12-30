@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.pixelgridiron"
         minSdk = 24
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.19"
+        versionCode = 21
+        versionName = "0.21"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

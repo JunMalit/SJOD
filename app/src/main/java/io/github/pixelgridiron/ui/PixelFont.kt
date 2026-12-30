@@ -17,6 +17,7 @@ object PixelFont {
         '9' to "75717", '-' to "00700", ':' to "02020", '.' to "00002", '!' to "22202",
         '?' to "61202", ',' to "00024", '&' to "25256", '+' to "02720", '/' to "11244", '\'' to "22000",
         ',' to "00024", '<' to "12421", '>' to "42124", '%' to "51245", '(' to "24442", ')' to "21112",
+        '"' to "55000",
     )
 
     // M and W need five columns to be readable.
@@ -24,6 +25,7 @@ object PixelFont {
         'M' to intArrayOf(17, 27, 21, 17, 17),
         'W' to intArrayOf(17, 17, 21, 27, 17),
         '#' to intArrayOf(10, 31, 10, 31, 10),
+        '~' to intArrayOf(0, 9, 22, 0, 0),
     )
 
     private fun columns(ch: Char) = if (ch in wide) 5 else 3

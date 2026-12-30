@@ -10,6 +10,8 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import io.github.pixelgridiron.engine.Actor
+import io.github.pixelgridiron.engine.Announcer
+import io.github.pixelgridiron.engine.Voice
 import io.github.pixelgridiron.engine.CpuDrive
 import io.github.pixelgridiron.engine.Difficulty
 import io.github.pixelgridiron.engine.Flag
@@ -39,7 +41,7 @@ import io.github.pixelgridiron.engine.Side
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED, COACH, ROSTER, STARS, TEAMS, SEASON }
+private enum class Screen { MENU, HELP, PLAY, PAT_CHOICE, KICK, CPU, HALFTIME, FINAL, PAUSED, COACH, ROSTER, STARS, TEAMS, SEASON, SETTINGS }
 
 private class Button(val x: Int, val y: Int, val w: Int, val h: Int, val label: String, val action: () -> Unit) {
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
@@ -70,7 +72,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private var screen = Screen.MENU
     private val season = SeasonScreens(renderer,
-        { c, cx, y, w, label, h, action -> button(c, cx, y, w, label, h, action) }) { screen = Screen.MENU }
+        { c, cx, y, w, label, h, action -> button(c, cx, y, w, label, h, action) },
+        { INJURY_RATES[injuryLevel] }) { screen = Screen.MENU }
     private var lastDragX = 0f
     private var pausedFrom = Screen.PLAY
     private var quarterMinutes = 2
@@ -84,7 +87,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private val prefs = context.getSharedPreferences("sjod", Context.MODE_PRIVATE)
     /** 0 low, 1 realistic, 2 high. */
     private var flagLevel = prefs.getInt("flags", 1).coerceIn(0, 2)
-    private var sliding = false
+    /** 0 cupcake up to 4 dangerous. */
+    private var injuryLevel = prefs.getInt("injuries", 4).coerceIn(0, 4)
+    /** Which main menu slider the finger is on: 0 none, 1 flags, 2 injuries. */
+    private var sliding = 0
     /** Where everyone stood when the last play was blown dead, for no huddle. */
     private var lastSpots: List<Pair<Float, Float>>? = null
     private var playClock = PLAY_CLOCK
@@ -111,6 +117,13 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     /** The current touch began while our man had the ball. */
     private var downInCarry = false
     private var kick: Kick? = null
+    private val booth = Announcer()
+    private var boothOn = prefs.getBoolean("booth", true)
+    private var captionsTop = prefs.getBoolean("captionsTop", true)
+    /** 0..4, small to large. */
+    private var captionSize = prefs.getInt("captionSize", 1).coerceIn(0, 4)
+    private var settingsFrom = Screen.MENU
+    private var kickCalled = false
     private var drive: List<DriveEvent> = emptyList()
     private var driveShown = 0
     private var timer = 0f
@@ -152,6 +165,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             Screen.SEASON -> if (!season.back()) screen = Screen.MENU
             Screen.HELP, Screen.FINAL, Screen.TEAMS -> screen = Screen.MENU
             Screen.PAUSED -> screen = pausedFrom
+            Screen.SETTINGS -> screen = settingsFrom
             Screen.COACH -> screen = Screen.PLAY
             Screen.ROSTER, Screen.STARS -> screen = Screen.COACH
             else -> openPause()
@@ -217,6 +231,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         rosters.quarterSeconds = match.quarterSeconds
         match.cpuEdge = 1f + (League.ratings(away).offense - League.ratings(home).defense) * 0.008f
         lastSpots = null
+        booth.reset(home, away)
         playedSeconds = 0f
         hardCounts = 0
         countQuarter = 1
@@ -227,6 +242,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     /** Every exhibition reshuffles the league's ratings for the next one. */
     private fun finishMatch() {
         screen = Screen.FINAL
+        booth.over(match)
         League.reroll()
         ratingCache.clear()
     }
@@ -235,7 +251,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     private fun advance() {
         when {
             match.gameOver -> finishMatch()
-            match.halftimePending -> screen = Screen.HALFTIME
+            match.halftimePending -> { screen = Screen.HALFTIME; booth.halftime(match) }
             match.awaitingConversion && match.possession == Side.PLAYER -> screen = Screen.PAT_CHOICE
             match.possession == Side.CPU -> startCpuDrive()
             else -> nextSnap()
@@ -243,10 +259,11 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
     }
 
     private fun startCpuDrive() {
-        drive = CpuDrive.play(match)
+        drive = CpuDrive.play(match, HOME.name, AWAY.name)
         driveShown = 1
         timer = 0f
         screen = Screen.CPU
+        drive.firstOrNull()?.let { booth.drive(it.text) }
     }
 
     private fun nextSnap() {
@@ -267,7 +284,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         lineUpTime = 0f
         hintTime = 0f
         // Tired legs late in the game.
-        play.injuryRisk = if (match.quarter >= 4) 1.25f else 1f
+        play.injuryRisk = (if (match.quarter >= 4) 1.25f else 1f) * INJURY_RATES[injuryLevel]
         sim = play
         arcPreview = 0f
         camera = cameraFor(play)
@@ -314,6 +331,8 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         kick = Kick(if (match.awaitingConversion) 20 else match.fieldGoalDistance())
         screen = Screen.KICK
         timer = 0f
+        kickCalled = false
+        booth.kickSetup(kick!!.distance, match.awaitingConversion)
     }
 
     private fun cameraFor(play: PlaySim): Float {
@@ -330,10 +349,12 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun update(dt: Float) {
         clock += dt
+        if (screen != Screen.PAUSED && screen != Screen.SETTINGS) booth.tick(dt)
         when (screen) {
             Screen.PLAY -> {
                 val play = sim ?: return
                 play.update(dt)
+                booth.watch(play, match, dt)
                 updateStick(play, dt)
                 if (arcPreview > 0f) arcPreview -= dt
                 if (noticeTime > 0f) noticeTime -= dt
@@ -351,6 +372,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 val k = kick ?: return
                 k.update(dt)
                 if (k.stage == Kick.Stage.DONE) {
+                    if (!kickCalled) { kickCalled = true; booth.kickResult(k.good) }
                     timer += dt
                     if (timer > 1.5f) {
                         if (match.awaitingConversion) match.finishConversion(if (k.good) 1 else 0)
@@ -364,7 +386,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 if (timer > 0.9f && driveShown < drive.size) {
                     driveShown++
                     timer = 0f
+                    booth.drive(drive[driveShown - 1].text)
                 }
+                if (driveShown >= drive.size) booth.idle(match)
             }
             else -> {}
         }
@@ -405,6 +429,51 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
             renderer.drawTags(canvas, target.left.toFloat(), target.top.toFloat(), scale, clock)
         }
         canvas.drawBitmap(buffer, null, target, scalePaint)
+        if (boothOn) drawCaption(canvas)
+    }
+
+    /**
+     * Captions are drawn at screen resolution so they can be smaller than the game's own text.
+     * Each screen has its own spots so they don't cover what matters.
+     */
+    private fun drawCaption(canvas: Canvas) {
+        val preview = screen == Screen.SETTINGS
+        val (voice, text, loud) = if (preview) Triple(Voice.MAC, "THIS IS HOW THE BOOTH WILL LOOK!", false)
+            else booth.current?.let { Triple(it.voice, it.text, it.excited) } ?: return
+        // Where the box hangs from, or sits on, in game pixels.
+        val (top, bottom) = when (screen) {
+            Screen.PLAY -> 29 to 153
+            Screen.KICK -> 16 to 178
+            Screen.CPU -> 53 to 169
+            Screen.HALFTIME -> 16 to 190
+            Screen.FINAL -> 102 to 120
+            Screen.SETTINGS -> 24 to 172
+            else -> return
+        }
+        val size = CAPTION_SIZES[captionSize] * if (loud) 1.35f else 1f
+        val px = Math.round(size * scale).coerceAtLeast(2)
+        val limit = (renderer.width * scale * 0.72f / px).toInt()
+        val lines = ArrayList<String>()
+        var line = "${voice.name}:"
+        for (word in text.split(' ')) {
+            if (PixelFont.width("$line $word") > limit) { lines.add(line); line = word } else line = "$line $word"
+        }
+        lines.add(line)
+        val w = lines.maxOf { PixelFont.width(it, px) } + 4 * px
+        val h = lines.size * 7 * px + px
+        val x = target.centerX() - w / 2
+        val y = target.top + if (captionsTop) (top * scale).toInt() else (bottom * scale).toInt() - h
+        renderer.fill(canvas, x, y, w, h, 0xB01D1922.toInt())
+        val color = if (voice == Voice.MAC) GOLD else DOC_BLUE
+        lines.forEachIndexed { i, s ->
+            PixelFont.draw(canvas, renderer.paint, s, target.centerX() - PixelFont.width(s, px) / 2,
+                y + px + i * 7 * px, color, px)
+        }
+    }
+
+    private fun openSettings() {
+        settingsFrom = screen
+        screen = Screen.SETTINGS
     }
 
     private fun button(c: Canvas, cx: Int, y: Int, w: Int, label: String, h: Int = 18, action: () -> Unit) {
@@ -433,8 +502,10 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, mid, 121, 130, "CPU: ${difficulty.name}", 14) {
                     difficulty = Difficulty.values()[(difficulty.ordinal + 1) % Difficulty.values().size]
                 }
-                drawSlider(c, 137)
-                button(c, mid, 167, 130, "HOW TO PLAY") { screen = Screen.HELP }
+                drawSlider(c, mid - 72, SLIDER_Y, "FLAGS: ${FLAG_NAMES[flagLevel]}", flagLevel, 3)
+                drawSlider(c, mid + 72, SLIDER_Y, "INJURIES: ${INJURY_NAMES[injuryLevel]}", injuryLevel, 5)
+                button(c, mid - 72, 167, 140, "HOW TO PLAY") { screen = Screen.HELP }
+                button(c, mid + 72, 167, 140, "SETTINGS") { openSettings() }
             }
             Screen.HELP -> {
                 renderer.fill(c, 0, 0, renderer.width, 200, NAVY)
@@ -459,6 +530,20 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, mid, 172, 80, "BACK") { screen = Screen.MENU }
             }
             Screen.TEAMS -> drawTeams(c)
+            Screen.SETTINGS -> {
+                renderer.fill(c, 0, 0, renderer.width, 200, NAVY)
+                title(c, "SETTINGS", 6, 2)
+                button(c, mid, 66, 150, "ANNOUNCERS: ${if (boothOn) "ON" else "OFF"}", 20) {
+                    boothOn = !boothOn
+                    prefs.edit().putBoolean("booth", boothOn).apply()
+                }
+                button(c, mid, 90, 150, "CAPTIONS: ${if (captionsTop) "TOP" else "BOTTOM"}", 20) {
+                    captionsTop = !captionsTop
+                    prefs.edit().putBoolean("captionsTop", captionsTop).apply()
+                }
+                drawSlider(c, mid, CAPTION_SLIDER_Y, "CAPTION SIZE: ${captionSize + 1}", captionSize, 5)
+                button(c, mid, 176, 80, "BACK", 20) { screen = settingsFrom }
+            }
             Screen.SEASON -> season.draw(c)
             Screen.PLAY -> drawPlay(c)
             Screen.PAT_CHOICE -> {
@@ -501,8 +586,9 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 buttons.clear()
                 dim(c)
                 title(c, "PAUSED", 50, 4)
-                button(c, mid, 100, 110, "RESUME", 24) { screen = pausedFrom }
-                button(c, mid, 132, 110, "QUIT GAME", 24) { screen = Screen.MENU }
+                button(c, mid, 96, 110, "RESUME", 24) { screen = pausedFrom }
+                button(c, mid, 126, 110, "SETTINGS", 24) { openSettings() }
+                button(c, mid, 156, 110, "QUIT GAME", 24) { screen = Screen.MENU }
             }
         }
     }
@@ -588,7 +674,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 button(c, 108, 176, 66, if (play.playAction) "PA: ON" else "PA: OFF") { play.playAction = !play.playAction }
                 title(c, play.formation, 165, 1, CREAM)
                 if (match.down == 4 && !conversion) {
-                    button(c, right, 176, 66, "PUNT") { match.punt(); advance() }
+                    button(c, right, 176, 66, "PUNT") { booth.punt(); match.punt(); advance() }
                 }
                 if (!conversion && match.fieldGoalDistance() <= 60) {
                     button(c, right - 72, 176, 66, "FIELD GOAL") { startKick() }
@@ -635,19 +721,31 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         renderer.referee(c, flag.foul.label, "$team  #${flag.number}", ruling.summary)
     }
 
-    private fun drawSlider(c: Canvas, y: Int) {
-        val mid = renderer.width / 2
-        renderer.panel(c, mid - 65, y, 130, 27)
-        PixelFont.centered(c, renderer.paint, "FLAGS: ${FLAG_NAMES[flagLevel]}", mid, y + 4, CREAM, 1)
-        renderer.fill(c, mid - 46, y + 17, 92, 3, OUTLINE)
-        for (i in 0..2) renderer.fill(c, mid - 46 + i * 46 - 1, y + 14, 3, 9, GREY)
-        renderer.fill(c, mid - 46 + flagLevel * 46 - 4, y + 13, 9, 11, OUTLINE)
-        renderer.fill(c, mid - 46 + flagLevel * 46 - 3, y + 14, 7, 9, FLAG_YELLOW)
+    private fun drawSlider(c: Canvas, cx: Int, y: Int, label: String, level: Int, count: Int) {
+        val step = 92 / (count - 1)
+        val left = cx - 46
+        renderer.panel(c, cx - 70, y, 140, 27)
+        PixelFont.centered(c, renderer.paint, label, cx, y + 4, CREAM, 1)
+        renderer.fill(c, left, y + 17, 92, 3, OUTLINE)
+        for (i in 0 until count) renderer.fill(c, left + i * step - 1, y + 14, 3, 9, GREY)
+        renderer.fill(c, left + level * step - 4, y + 13, 9, 11, OUTLINE)
+        renderer.fill(c, left + level * step - 3, y + 14, 7, 9, FLAG_YELLOW)
     }
 
     private fun slide(x: Float) {
-        flagLevel = Math.round((x - (renderer.width / 2 - 46)) / 46f).coerceIn(0, 2)
-        prefs.edit().putInt("flags", flagLevel).apply()
+        if (sliding == 3) {
+            captionSize = Math.round((x - (renderer.width / 2 - 46)) / 23f).coerceIn(0, 4)
+            prefs.edit().putInt("captionSize", captionSize).apply()
+            return
+        }
+        val left = renderer.width / 2 + (if (sliding == 1) -72 else 72) - 46
+        if (sliding == 1) {
+            flagLevel = Math.round((x - left) / 46f).coerceIn(0, 2)
+            prefs.edit().putInt("flags", flagLevel).apply()
+        } else {
+            injuryLevel = Math.round((x - left) / 23f).coerceIn(0, 4)
+            prefs.edit().putInt("injuries", injuryLevel).apply()
+        }
     }
 
     private fun title2(c: Canvas, text: String, cx: Int, y: Int, color: Int) =
@@ -776,7 +874,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         }
         val done = driveShown >= drive.size
         button(c, renderer.width / 2, 170, 100, if (done) "CONTINUE" else "SKIP", 22) {
-            if (done) advance() else driveShown = drive.size
+            if (done) advance() else { driveShown = drive.size; booth.drive(drive.last().text) }
         }
     }
 
@@ -928,8 +1026,11 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         grabbedQb = false
         downX = x; downY = y; dragX = x; dragY = y
         lastDragX = x
-        sliding = screen == Screen.MENU && y in 137f..165f && abs(x - renderer.width / 2) < 65
-        if (sliding) slide(x)
+        sliding = if (screen == Screen.MENU && y >= SLIDER_Y && y < SLIDER_Y + 28 && abs(x - renderer.width / 2) < 143) {
+            if (x < renderer.width / 2) 1 else 2
+        } else if (screen == Screen.SETTINGS && y >= CAPTION_SLIDER_Y && y < CAPTION_SLIDER_Y + 28 &&
+            abs(x - renderer.width / 2) < 70) 3 else 0
+        if (sliding != 0) slide(x)
         if (screen == Screen.KICK) kick?.tap()
         if (screen == Screen.PLAY) onPress()
     }
@@ -957,7 +1058,7 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
                 val j = if (joyPointer >= 0) event.findPointerIndex(joyPointer) else -1
                 if (j >= 0) stickMove(bufferX(event, j), bufferY(event, j))
                 if (!touching) return true
-                if (sliding) slide(bufferX(event, 0))
+                if (sliding != 0) slide(bufferX(event, 0))
                 val i = event.findPointerIndex(activePointer)
                 if (i >= 0) {
                     dragX = bufferX(event, i); dragY = bufferY(event, i)
@@ -1047,6 +1148,13 @@ class GameView(context: Context) : View(context), Choreographer.FrameCallback {
         /** Multipliers on the NFL rate: high is lively but doesn't decide games. */
         val FLAG_RATES = floatArrayOf(0.4f, 1f, 2.5f)
         val FLAG_NAMES = arrayOf("LOW", "REALISTIC", "HIGH")
+        val INJURY_RATES = floatArrayOf(0.1f, 0.3f, 0.5f, 0.75f, 1f)
+        val INJURY_NAMES = arrayOf("CUPCAKE", "SOFT", "FAIR", "ROUGH", "DANGEROUS")
+        const val SLIDER_Y = 137
+        const val CAPTION_SLIDER_Y = 114
+        /** Caption pixel size relative to a game pixel. */
+        val CAPTION_SIZES = floatArrayOf(0.5f, 0.65f, 0.8f, 1f, 1.2f)
+        val DOC_BLUE = 0xFF7FD6FF.toInt()
         /** Yards of throw per buffer pixel of drag. */
         const val AIM_GAIN_X = 0.5f
         const val AIM_GAIN_Y = 0.4f
